@@ -28,6 +28,13 @@ function candidates(family: FontFamily): Cand[] {
   return [...latin, ...cjk, ...extra];
 }
 
+/** Existing font files for PNG rendering: both families plus CJK fallbacks. */
+export function systemFontFiles(): string[] {
+  const seen = new Set<string>();
+  for (const fam of ['sans', 'serif'] as const) for (const [path] of candidates(fam)) if (!seen.has(path) && existsSync(path)) seen.add(path);
+  return [...seen];
+}
+
 const fontCache = new Map<string, TrueTypeFont | null>();
 function loadFont([path, index]: Cand): TrueTypeFont | null {
   const key = `${path}#${index}`;

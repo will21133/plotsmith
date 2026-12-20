@@ -90,11 +90,12 @@ export function makeServer(store: Store, port: number) {
     });
 
   const serveStatic = (res: ServerResponse, urlPath: string) => {
+    let p = decodeURIComponent(urlPath.split('?')[0]);
     if (!existsSync(DIST)) {
-      send(res, 200, '<h1>Interface not built</h1><p>Run <code>npm run build</code> first.</p>', 'text/html; charset=utf-8');
+      if (extname(p)) send(res, 404, 'Not found', 'text/plain; charset=utf-8');
+      else send(res, 200, '<h1>Interface not built</h1><p>Run <code>npm run build</code> first.</p>', 'text/html; charset=utf-8');
       return;
     }
-    let p = decodeURIComponent(urlPath.split('?')[0]);
     if (p === '/' || !extname(p)) p = '/index.html';
     const file = normalize(join(DIST, p));
     if (!file.startsWith(DIST + sep) || !existsSync(file) || !statSync(file).isFile()) {

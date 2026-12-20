@@ -104,6 +104,30 @@ export interface PlacedRun {
   size: number;
 }
 
+const isWide = (ch: string) => {
+  const c = ch.codePointAt(0)!;
+  return c >= 0x2e80 || (c >= 0x1100 && c <= 0x11ff) || (c >= 0xff00 && c <= 0xffef);
+};
+
+/** Split text where it changes between CJK and other scripts, so each piece gets its own font. */
+export function splitScripts(s: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let wide: boolean | null = null;
+  for (const ch of s) {
+    // Spaces stay with the preceding text
+    const w: boolean = /\s/.test(ch) && wide !== null ? wide : isWide(ch);
+    if (wide !== null && w !== wide) {
+      out.push(cur);
+      cur = '';
+    }
+    cur += ch;
+    wide = w;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
 /** Lay runs out left to right; returns the runs and the total width. */
 export function layoutText(s: string, size: number, family: FontFamily): { runs: PlacedRun[]; width: number } {
   const runs: PlacedRun[] = [];
@@ -111,8 +135,10 @@ export function layoutText(s: string, size: number, family: FontFamily): { runs:
   for (const r of parseMarkup(s)) {
     const sz = r.shift ? size * SCRIPT_SCALE : size;
     const dy = r.shift === 1 ? -size * 0.38 : r.shift === -1 ? size * 0.2 : 0;
-    runs.push({ text: r.text, dx: x, dy, size: sz });
-    x += textWidth(r.text, sz, family);
+    for (const piece of splitScripts(r.text)) {
+      runs.push({ text: piece, dx: x, dy, size: sz });
+      x += textWidth(piece, sz, family);
+    }
   }
   return { runs, width: x };
 }

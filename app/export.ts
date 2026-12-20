@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { findFigure, UserError, type Project } from '../core/model.ts';
 import { renderFigure } from '../core/render.ts';
 import { sceneToSvg } from '../core/svg.ts';
-import { sceneToPdf } from './pdf.ts';
+import { sceneToPdf, systemFontFiles } from './pdf.ts';
 
 const require = createRequire(import.meta.url);
 let resvg: typeof import('@resvg/resvg-js') | null = null;
@@ -14,12 +14,18 @@ function Resvg() {
 
 export type ExportFormat = 'svg' | 'png' | 'pdf';
 
+let fontFiles: string[] | null = null;
+
 export function svgToPng(svg: string, dpi: number, family: 'sans' | 'serif' = 'sans'): Buffer {
   const R = Resvg();
+  // Loading only the fonts a figure can use is much faster than scanning every system font
+  fontFiles ??= systemFontFiles();
   const r = new R(svg, {
     // The SVG size is in mm, which resvg converts at 96 px per inch
     fitTo: { mode: 'zoom', value: dpi / 96 },
-    font: { loadSystemFonts: true, defaultFontFamily: family === 'serif' ? 'Times New Roman' : 'Arial' },
+    font: fontFiles.length
+      ? { fontFiles, loadSystemFonts: false, defaultFontFamily: family === 'serif' ? 'Times New Roman' : 'Arial' }
+      : { loadSystemFonts: true, defaultFontFamily: family === 'serif' ? 'Times New Roman' : 'Arial' },
     background: '#ffffff',
   });
   return r.render().asPng();

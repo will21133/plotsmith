@@ -151,6 +151,13 @@ test('label markup: superscripts and subscripts', () => {
   assert.deepEqual(parseMarkup('x^'), [{ text: 'x^', shift: 0 }]);
 });
 
+test('mixed Chinese and Latin text is split so each part gets its own font', async () => {
+  const { splitScripts } = await import('../core/text.ts');
+  assert.deepEqual(splitScripts('抗拉强度 (MPa)'), ['抗拉强度 ', '(MPa)']);
+  assert.deepEqual(splitScripts('Time 时间 (s)'), ['Time ', '时间 ', '(s)']);
+  assert.deepEqual(splitScripts('plain'), ['plain']);
+});
+
 test('text width uses font metrics; CJK is one em', () => {
   assert.ok(Math.abs(textWidth('0', 10, 'sans') - 5.56) < 1e-9);
   assert.equal(textWidth('中文', 10, 'sans'), 20);
