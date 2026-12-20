@@ -52,6 +52,18 @@ test('all primitives stay inside the page', () => {
   }
 });
 
+test('a very long legend entry shrinks and stays on the page', () => {
+  const p = emptyProject();
+  const s = sheetFromColumns('d', [{ name: 'x', values: [1, 2, 3, 4, 5, 6] }, { name: 'y', values: [1e-6, 3e-5, 2e-4, 1e-3, 4e-2, 0.2] }]);
+  p.sheets.push(s);
+  p.figures.push(figure({ name: 'f', width: 60, height: 50, series: [series({ kind: 'scatter', sheetId: s.id, x: s.columns[0].id, y: s.columns[1].id, label: 'A long series label for testing', fit: { model: 'polynomial', degree: 5, showEquation: true } })] }));
+  const sc = renderFigure(p, p.figures[0]);
+  for (const it of sc.items) {
+    if (it.t !== 'text') continue;
+    assert.ok(it.x >= 0, `text starts left of the page: ${it.runs.map((r) => r.text).join('')}`);
+  }
+});
+
 test('labels and user text are escaped in SVG', () => {
   const p = emptyProject();
   const s = sheetFromColumns('d', [{ name: 'x<1>&', values: [1, 2, 3] }, { name: 'y"', values: [1, 4, 9] }]);

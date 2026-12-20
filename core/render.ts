@@ -264,10 +264,13 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
 
   const legendEntries = buildLegend(series, f);
   const showLegend = f.legend !== 'none' && legendEntries.length > 0 && (legendEntries.length > 1 || series.some((r) => r.s.label) || legendEntries.some((e) => e.fit));
-  const legendFs = fs * 0.9;
+  // Legend text shrinks (to 60 % at most) when a long label, such as a fit equation, would not fit
+  const legendWidthAt = (size: number) => size * 2.2 + size * 0.5 + Math.max(0, ...legendEntries.map((e) => layoutText(e.label, size, fam).width));
+  const legendRoom = f.legend === 'outside-right' ? W * 0.42 : W * 0.68;
+  const legendFs = fs * 0.9 * Math.max(0.6, Math.min(1, legendRoom / Math.max(1, legendWidthAt(fs * 0.9))));
   const legendSym = legendFs * 2.2;
   const legendRowH = legendFs * 1.35;
-  const legendW = showLegend ? legendSym + legendFs * 0.5 + Math.max(...legendEntries.map((e) => layoutText(e.label, legendFs, fam).width)) : 0;
+  const legendW = showLegend ? legendWidthAt(legendFs) : 0;
   const legendH = showLegend ? legendEntries.length * legendRowH : 0;
   const outside = showLegend && f.legend === 'outside-right';
 
@@ -451,6 +454,8 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
       ly = py;
     } else {
       lx = f.legend.endsWith('left') ? px + m : px + pw - m - legendW;
+      // Keep it on the page even when wider than the plot
+      lx = Math.max(edge * 0.5, Math.min(lx, W - edge * 0.5 - legendW));
       ly = f.legend.startsWith('top') ? py + m * 0.6 : py + ph - m - legendH;
     }
     legendEntries.forEach((e, i) => {
