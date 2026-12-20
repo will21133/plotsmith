@@ -114,7 +114,7 @@ export function Home({ onOpen }: { onOpen: (id: string) => void }) {
             </thead>
             <tbody>
               {list.map((p) => (
-                <tr key={p.id} onClick={() => onOpen(p.id)}>
+                <tr key={p.id} onClick={() => onOpen(p.id)} tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && e.target === e.currentTarget && onOpen(p.id)}>
                   <td className="pname">{p.name}</td>
                   <td className="num-col">{p.sheets}</td>
                   <td className="num-col">{p.figures}</td>

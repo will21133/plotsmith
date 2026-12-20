@@ -28,6 +28,14 @@ export interface FitResult {
   weighted: boolean;
   /** Quantities computed from the parameters (FWHM, area, time constant …) */
   derived: { name: string; value: number; stderr: number }[];
+  /** Covariance matrix of the parameters (matches stderr) */
+  cov: number[][];
+  /** How standard errors were computed: unweighted, weighted and scaled by reduced χ², or weighted with absolute σ */
+  errorMode: 'unweighted' | 'scaled' | 'absolute';
+  /** The equation with uncertainties, e.g. "y = (23.17 ± 0.15)x − (0.04 ± 0.03)" */
+  equationWithErrors: string;
+  /** Problems with the fit worth telling the user about */
+  warnings: { en: string; zh: string }[];
 }
 
 // ---------------- Linear algebra ----------------
@@ -140,7 +148,7 @@ export function fitLinearBasis(x: number[], y: number[], basis: ((x: number) => 
   const st = stats(x, y, f, p.length, w);
   const s2 = st.dof > 0 ? st.sse / st.dof : 0;
   const se = p.map((_, j) => Math.sqrt(Math.max(0, s2 * xtxInv[j][j])));
-  return { params: p, stderr: se, ...st };
+  return { params: p, stderr: se, unscaled: xtxInv, s2, ...st };
 }
 
 export interface LMOptions {
@@ -240,7 +248,7 @@ export function levenbergMarquardt(x: number[], y: number[], f: ModelFn, p0: num
   const s2 = st.dof > 0 ? st.sse / st.dof : 0;
   const stderr = p.map((_, j) => Math.sqrt(Math.max(0, s2 * xtxInv[j][j])));
   if (p.some((v) => !Number.isFinite(v))) throw new UserError('The fit did not converge.', '拟合没有收敛。');
-  return { params: p, stderr, iterations: Math.min(iter, maxIter), ...st };
+  return { params: p, stderr, unscaled: xtxInv, s2, iterations: Math.min(iter, maxIter), ...st };
 }
 
 // ---------------- Built-in models ----------------
@@ -328,17 +336,31 @@ export function evalModel(model: FitModel, p: number[], x: number): number {
 }
 
 /** Fit one of the built-in models. Points with non-finite values are ignored. */
-export function fitModel(model: FitModel, xs: number[], ys: number[], degree = 2, sigmas?: (number | null)[]): FitResult {
+/**
+ * sigmas: per-point σ for a weighted fit (1/σ² weights).
+ * absolute: with weights, use σ as absolute errors (do not scale by reduced χ²).
+ */
+export function fitModel(model: FitModel, xs: number[], ys: number[], degree = 2, sigmas?: (number | null)[], absolute = false): FitResult {
   let x: number[] = [];
   let y: number[] = [];
   let w: number[] | undefined = sigmas ? [] : undefined;
+  const dropped = { nan: 0, domain: 0, sigma: 0 };
   for (let i = 0; i < Math.min(xs.length, ys.length); i++) {
-    if (!Number.isFinite(xs[i]) || !Number.isFinite(ys[i])) continue;
-    if ((model === 'power' || model === 'logarithmic') && xs[i] <= 0) continue;
+    if (!Number.isFinite(xs[i]) || !Number.isFinite(ys[i])) {
+      dropped.nan++;
+      continue;
+    }
+    if ((model === 'power' || model === 'logarithmic') && xs[i] <= 0) {
+      dropped.domain++;
+      continue;
+    }
     if (sigmas) {
       const sg = sigmas[i];
       // Weighted fits skip points without a positive error
-      if (sg === null || sg === undefined || !(Math.abs(sg) > 0)) continue;
+      if (sg === null || sg === undefined || !(Math.abs(sg) > 0)) {
+        dropped.sigma++;
+        continue;
+      }
       w!.push(1 / (sg * sg));
     }
     x.push(xs[i]);
@@ -346,12 +368,17 @@ export function fitModel(model: FitModel, xs: number[], ys: number[], degree = 2
   }
   const needs: Record<FitModel, number> = { linear: 3, polynomial: degree + 2, exponential: 3, exp_offset: 4, power: 3, logarithmic: 3, gaussian: 5 };
   if (x.length < needs[model]) {
-    const extra = model === 'power' || model === 'logarithmic' ? ' (this model only uses points with x > 0)' : '';
-    const extraZh = model === 'power' || model === 'logarithmic' ? '（这个模型只使用 x > 0 的点）' : '';
-    throw new UserError(`At least ${needs[model]} data points are needed for this fit${extra}.`, `这个拟合至少需要 ${needs[model]} 个数据点${extraZh}。`);
+    const why: string[] = [];
+    const whyZh: string[] = [];
+    if (dropped.domain) (why.push(`${dropped.domain} with x ≤ 0`), whyZh.push(`${dropped.domain} 个 x ≤ 0`));
+    if (dropped.sigma) (why.push(`${dropped.sigma} without a positive error`), whyZh.push(`${dropped.sigma} 个没有正的误差`));
+    if (dropped.nan) (why.push(`${dropped.nan} missing`), whyZh.push(`${dropped.nan} 个缺失`));
+    const tail = why.length ? ` (${x.length} usable; left out: ${why.join(', ')})` : ` (${x.length} given)`;
+    const tailZh = whyZh.length ? `（可用 ${x.length} 个；未使用：${whyZh.join('，')}）` : `（现有 ${x.length} 个）`;
+    throw new UserError(`At least ${needs[model]} data points are needed for this fit${tail}.`, `这个拟合至少需要 ${needs[model]} 个数据点${tailZh}。`);
   }
   const deg = model === 'polynomial' ? Math.max(2, Math.min(6, Math.round(degree))) : undefined;
-  let r: { params: number[]; stderr: number[]; sse: number; dof: number; r2: number; adjR2: number; sigma: number; iterations?: number };
+  let r: { params: number[]; stderr: number[]; unscaled: number[][]; s2: number; sse: number; dof: number; r2: number; adjR2: number; sigma: number; iterations?: number };
   let names: string[];
   switch (model) {
     case 'linear':
@@ -491,12 +518,25 @@ export function fitModel(model: FitModel, xs: number[], ys: number[], degree = 2
       break;
     }
   }
+  const errorMode: FitResult['errorMode'] = !w ? 'unweighted' : absolute ? 'absolute' : 'scaled';
+  const k = errorMode === 'absolute' ? 1 : r.s2;
+  const cov = r.unscaled.map((row) => row.map((v) => v * k));
+  const stderr = cov.map((row, j) => Math.sqrt(Math.max(0, row[j])));
+  const warnings: FitResult['warnings'] = [];
+  r.params.forEach((v, j) => {
+    if (Number.isFinite(stderr[j]) && Math.abs(stderr[j]) > Math.abs(v) && Math.abs(v) > 1e-12) {
+      warnings.push({ en: `Parameter ${names[j]} is poorly determined (its standard error exceeds its value).`, zh: `参数 ${names[j]} 不确定性很大（标准误差大于参数本身）。` });
+    }
+  });
+  if (model === 'gaussian' && (r.params[2] < Math.min(...x) || r.params[2] > Math.max(...x))) {
+    warnings.push({ en: 'The fitted peak centre lies outside the data range; a Gaussian may not suit these data.', zh: '拟合得到的峰中心在数据范围之外，数据可能不适合用高斯模型。' });
+  }
   return {
     model,
     degree: deg,
     names,
     params: r.params,
-    stderr: r.stderr,
+    stderr,
     r2: r.r2,
     adjR2: r.adjR2,
     sse: r.sse,
@@ -508,29 +548,73 @@ export function fitModel(model: FitModel, xs: number[], ys: number[], degree = 2
     iterations: r.iterations,
     chi2red: r.dof > 0 ? r.sse / r.dof : 0,
     weighted: !!w,
-    derived: derivedValues(model, r.params, r.stderr),
+    derived: derivedValues(model, r.params, cov),
+    cov,
+    errorMode,
+    equationWithErrors: equationWithErrors(model, r.params, stderr),
+    warnings,
   };
 }
 
-/** Values people usually want from a fit, with standard errors by first-order propagation. */
-function derivedValues(model: FitModel, p: number[], se: number[]): FitResult['derived'] {
+/** Round a value to match its uncertainty (two significant digits of the error). */
+export function withError(v: number, e: number): string {
+  if (!Number.isFinite(e) || e <= 0) return fmtNum(v, 4);
+  const d = Math.max(0, 1 - Math.floor(Math.log10(e)));
+  const a = Math.abs(v);
+  if (a >= 1e5 || (a > 0 && a < 1e-3) || e >= 1e5 || d > 8) {
+    const exp = Math.floor(Math.log10(Math.max(a, e)));
+    const s = 10 ** exp;
+    const dd = Math.max(0, 1 - Math.floor(Math.log10(e / s)));
+    return `(${(v / s).toFixed(dd)} ± ${(e / s).toFixed(dd)})×10^${exp}`.replace(/-/g, '−');
+  }
+  return `${v.toFixed(d)} ± ${e.toFixed(d)}`.replace(/-/g, '−');
+}
+
+function equationWithErrors(model: FitModel, p: number[], se: number[]): string {
+  const t = (i: number) => `(${withError(p[i], se[i])})`;
+  switch (model) {
+    case 'linear':
+      return `y = ${t(1)}x + ${t(0)}`;
+    case 'polynomial':
+      return 'y = ' + p.map((_, i) => p.length - 1 - i).map((i) => `${t(i)}${i === 0 ? '' : i === 1 ? 'x' : `x^${i}`}`).join(' + ');
+    case 'exponential':
+      return `y = ${t(0)}·exp(${t(1)}x)`;
+    case 'exp_offset':
+      return `y = ${t(0)} + ${t(1)}·exp(${t(2)}x)`;
+    case 'power':
+      return `y = ${t(0)}x^{${withError(p[1], se[1])}}`;
+    case 'logarithmic':
+      return `y = ${t(0)} + ${t(1)}·ln x`;
+    case 'gaussian':
+      return `xc = ${withError(p[2], se[2])}, w = ${withError(Math.abs(p[3]), se[3])}, A = ${withError(p[1], se[1])}, y0 = ${withError(p[0], se[0])}`;
+  }
+}
+
+/** Values people usually want from a fit; standard errors by first-order propagation with the full covariance. */
+function derivedValues(model: FitModel, p: number[], cov: number[][]): FitResult['derived'] {
+  const se = (g: number[]) => {
+    let v = 0;
+    for (let i = 0; i < g.length; i++) for (let j = 0; j < g.length; j++) v += g[i] * cov[i][j] * g[j];
+    return Math.sqrt(Math.max(0, v));
+  };
   const K = 2 * Math.sqrt(2 * Math.LN2); // FWHM = 2.3548 σ
   if (model === 'gaussian') {
-    const area = p[1] * Math.abs(p[3]) * Math.sqrt(2 * Math.PI);
-    const rel = Math.hypot(se[1] / (p[1] || 1), se[3] / (p[3] || 1));
+    const sgn = p[3] < 0 ? -1 : 1;
+    const r2pi = Math.sqrt(2 * Math.PI);
+    const area = p[1] * Math.abs(p[3]) * r2pi;
     return [
-      { name: 'FWHM', value: K * Math.abs(p[3]), stderr: K * se[3] },
-      { name: 'Area', value: area, stderr: Math.abs(area) * rel },
+      { name: 'FWHM', value: K * Math.abs(p[3]), stderr: se([0, 0, 0, K * sgn]) },
+      { name: 'Area', value: area, stderr: se([0, Math.abs(p[3]) * r2pi, 0, p[1] * sgn * r2pi]) },
     ];
   }
   if (model === 'exponential' || model === 'exp_offset') {
-    const b = model === 'exponential' ? p[1] : p[2];
-    const sb = model === 'exponential' ? se[1] : se[2];
+    const ib = model === 'exponential' ? 1 : 2;
+    const b = p[ib];
     if (!b) return [];
-    const tau = -1 / b;
+    const g = (d: number) => p.map((_, i) => (i === ib ? d : 0));
     return [
-      { name: 'τ = −1/b', value: tau, stderr: sb / (b * b) },
-      { name: b < 0 ? 't½' : 't×2', value: Math.LN2 / Math.abs(b), stderr: (Math.LN2 * sb) / (b * b) },
+      { name: 'τ = −1/b', value: -1 / b, stderr: se(g(1 / (b * b))) },
+      { name: b < 0 ? 't½' : 't×2', value: Math.LN2 / Math.abs(b), stderr: se(g(Math.LN2 / (b * b))) },
     ];
   }
   return [];

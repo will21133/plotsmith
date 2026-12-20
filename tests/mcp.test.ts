@@ -44,7 +44,7 @@ async function call(name: string, args: Record<string, unknown>) {
 test('tools are listed with descriptions and input schemas', async () => {
   const { tools } = await client.listTools();
   const names = tools.map((t) => t.name);
-  for (const n of ['list_projects', 'create_project', 'import_data', 'add_sheet', 'describe_sheet', 'create_figure', 'update_figure', 'add_series', 'update_series', 'remove_series', 'fit_curve', 'render_figure', 'export_figure', 'get_figure', 'delete_figure']) {
+  for (const n of ['list_projects', 'create_project', 'import_data', 'add_sheet', 'describe_sheet', 'create_figure', 'update_figure', 'add_series', 'update_series', 'remove_series', 'fit_curve', 'render_figure', 'export_figure', 'get_figure', 'delete_figure', 'copy_style', 'delete_sheet', 'delete_project']) {
     assert.ok(names.includes(n), n);
   }
   for (const t of tools) {
@@ -81,10 +81,10 @@ test('an assistant makes a journal figure from a CSV file', async () => {
   const upd = await call('update_figure', { project_id: id, figure: 'Figure 1', font_size: 9, x_axis: { label: 'Mass (g)', grid: true }, frame: 'box' });
   assert.ok(!upd.isError, upd.text);
   const got = await call('get_figure', { project_id: id, figure: 'Figure 1' });
-  assert.equal(got.data.fontSize, 9);
-  assert.equal(got.data.x.grid, true);
-  assert.equal(got.data.y.label, 'Extension (mm)');
-  assert.equal(got.data.series[0].xColumn, 'Mass');
+  assert.equal(got.data.font_size, 9);
+  assert.equal(got.data.x_axis.grid, true);
+  assert.equal(got.data.y_axis.label, 'Extension (mm)');
+  assert.equal(got.data.series[0].x, 'Mass');
 
   const look = await call('render_figure', { project_id: id, figure: 'Figure 1', dpi: 100 });
   assert.ok(!look.isError, look.text);
@@ -173,4 +173,66 @@ test('example project through MCP', async () => {
   assert.equal(c.data.figures.length, 5);
   const r = await call('render_figure', { project_id: c.data.id, figure: c.data.figures[2].id });
   assert.ok(!r.isError, r.text);
+});
+
+test('round 2: names, header lookup, absolute σ, copy_style, export checks', async () => {
+  const c = await call('create_project', { name: 'R2' });
+  const id = c.data.id;
+  await call('add_sheet', {
+    project_id: id,
+    name: 'hall',
+    columns: [
+      { name: 'B', unit: 'T', values: [0.05, 0.1, 0.15, 0.2, 0.25, 0.3] },
+      { name: 'V', unit: 'mV', values: [1.12, 2.31, 3.38, 4.62, 5.71, 6.95] },
+      { name: 'sigma', values: [0.05, 0.05, 0.06, 0.06, 0.07, 0.08] },
+    ],
+  });
+  // Column headers as get_project shows them are accepted
+  const fit = await call('fit_curve', { project_id: id, sheet: 'hall', x: 'B (T)', y: 'V (mV)', model: 'linear', y_error: 'sigma' });
+  assert.ok(!fit.isError, fit.text);
+  assert.equal(fit.data.error_mode, 'scaled');
+  const abs = await call('fit_curve', { project_id: id, sheet: 'hall', x: 'B (T)', y: 'V (mV)', model: 'linear', y_error: 'sigma', absolute_sigma: true });
+  assert.equal(abs.data.error_mode, 'absolute');
+  const ratio = abs.data.parameters.b.std_error / fit.data.parameters.b.std_error;
+  assert.ok(Math.abs(ratio - 1 / Math.sqrt(fit.data.reduced_chi_square)) < 1e-6);
+  assert.match(fit.data.equation_with_errors, /±/);
+  // Duplicate names are made unique and reported
+  const a = await call('create_figure', { project_id: id, sheet: 'hall', name: 'Fig 1', kind: 'scatter', columns: ['B', 'V'] });
+  const b = await call('create_figure', { project_id: id, sheet: 'hall', name: 'Fig 1', kind: 'scatter', columns: ['B', 'V'], preset: 'slide' });
+  assert.equal(b.data.figure.name, 'Fig 2');
+  assert.match(b.data.note, /already exists/);
+  const spec = await call('get_figure', { project_id: id, figure: 'Fig 2' });
+  assert.equal(spec.data.font_size, 18, 'slide preset scales the type');
+  const cs = await call('copy_style', { project_id: id, from_figure: 'Fig 2', to_figures: ['Fig 1'] });
+  assert.deepEqual(cs.data.updated, ['Fig 1']);
+  assert.equal((await call('get_figure', { project_id: id, figure: 'Fig 1' })).data.width_mm, 240);
+  // Export: unsupported extension and format mismatch are errors; several formats at once
+  let e = await call('export_figure', { project_id: id, figure: a.data.figure.id, path: join(dir, 'x.jpg') });
+  assert.ok(e.isError && /not supported/.test(e.text));
+  e = await call('export_figure', { project_id: id, figure: a.data.figure.id, path: join(dir, 'x.pdf'), format: 'png' });
+  assert.ok(e.isError && /Make them match/.test(e.text));
+  e = await call('export_figure', { project_id: id, figure: a.data.figure.id, path: join(dir, 'multi', 'fig'), formats: ['pdf', 'png'] });
+  assert.equal(e.data.saved.length, 2);
+  // Several figures in one render call
+  const r = await call('render_figure', { project_id: id, figures: ['Fig 1', 'Fig 2'], dpi: 60 });
+  assert.equal(r.content.filter((x: any) => x.type === 'image').length, 2);
+  // Unknown series lists the valid ones
+  const u = await call('update_series', { project_id: id, figure: 'Fig 1', series: '9', changes: { color: '#000000' } });
+  assert.ok(u.isError && /Series: 1:/.test(u.text));
+  // Invalid colours are rejected with an example of the right format (as a tool error or a validation error)
+  let msg = '';
+  try {
+    const bad = await call('update_series', { project_id: id, figure: 'Fig 1', series: '1', changes: { color: 'red' } });
+    msg = bad.isError ? bad.text : '';
+  } catch (err) {
+    msg = String((err as Error).message);
+  }
+  assert.match(msg, /#D55E00/);
+  // Deletes
+  const ds = await call('delete_sheet', { project_id: id, sheet: 'hall' });
+  assert.deepEqual(ds.data.series_removed_from.sort(), ['Fig 1', 'Fig 2']);
+  const dp = await call('delete_project', { project_id: id });
+  assert.equal(dp.data.deleted, 'R2');
+  const gone = await call('get_project', { project_id: id });
+  assert.match(gone.text, /list_projects/);
 });

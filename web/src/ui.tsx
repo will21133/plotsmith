@@ -17,7 +17,19 @@ export function Section({ title, children, open: initial = true, extra, id }: { 
   const [open, setOpen] = useState(initial);
   return (
     <section className="section" id={id}>
-      <header className="section-head" onClick={() => setOpen(!open)}>
+      <header
+        className="section-head"
+        role="button"
+        tabIndex={0}
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setOpen(!open);
+          }
+        }}
+      >
         <ChevronRight size={13} className={`caret${open ? ' open' : ''}`} aria-hidden />
         <span className="section-title">{title}</span>
         <span className="section-extra" onClick={(e) => e.stopPropagation()}>
@@ -171,7 +183,8 @@ export function Segmented<T extends string>({ value, options, onChange }: { valu
   );
 }
 
-const SWATCHES = ['#0072B2', '#D55E00', '#009E73', '#E69F00', '#56B4E9', '#CC79A7', '#000000', '#7F7F7F', '#D62728', '#9467BD'];
+// Okabe–Ito (colour-blind safe) plus neutral greys
+const SWATCHES = ['#0072B2', '#D55E00', '#009E73', '#E69F00', '#56B4E9', '#CC79A7', '#F0E442', '#000000', '#555555', '#999999'];
 
 export function ColorInput({ value, auto, onChange }: { value: string | null; auto: string; onChange: (v: string | null) => void }) {
   const [open, setOpen] = useState(false);
@@ -182,13 +195,20 @@ export function ColorInput({ value, auto, onChange }: { value: string | null; au
     const close = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node) && !pop.current?.contains(e.target as Node)) setOpen(false);
     };
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    window.addEventListener('keydown', esc);
     window.addEventListener('mousedown', close);
-    return () => window.removeEventListener('mousedown', close);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('keydown', esc);
+    };
   }, [open]);
   const shown = value ?? auto;
+  const [hex, setHex] = useState(shown);
+  useEffect(() => setHex(shown), [shown]);
   return (
     <span className="color" ref={ref}>
-      <button type="button" className="swatch-btn" onClick={() => setOpen(!open)}>
+      <button type="button" className="swatch-btn" onClick={() => setOpen(!open)} aria-label={`${t('color')}: ${value ?? t('auto')}`}>
         <span className="swatch" style={{ background: shown }} />
         <span>{value ? value.toUpperCase() : t('auto')}</span>
       </button>
@@ -203,7 +223,23 @@ export function ColorInput({ value, auto, onChange }: { value: string | null; au
               <button type="button" key={c} className={`sw${value === c ? ' on' : ''}`} style={{ background: c }} onClick={() => (onChange(c), setOpen(false))} aria-label={c} />
             ))}
           </span>
-          <input type="color" value={shown} onChange={(e) => onChange(e.target.value.toUpperCase())} />
+          <span className="hex-row">
+            <input type="color" value={shown} onChange={(e) => onChange(e.target.value.toUpperCase())} aria-label={t('color')} />
+            <input
+              className="input mono"
+              value={hex}
+              aria-label={t('hexColor')}
+              spellCheck={false}
+              onChange={(e) => setHex(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  const v = hex.trim().replace(/^([0-9a-f]{6})$/i, '#$1');
+                  if (/^#[0-9a-f]{6}$/i.test(v)) onChange(v.toUpperCase());
+                  setOpen(false);
+                }
+              }}
+            />
+          </span>
         </span>,
           document.body,
         )}
@@ -244,13 +280,13 @@ export function Confirm({ title, body, danger, onConfirm, onClose }: { title: st
       width={400}
       footer={
         <>
-          <button type="button" className="btn" onClick={onClose}>
+          <button type="button" className="btn" onClick={onClose} autoFocus={danger}>
             {t('cancel')}
           </button>
           <button
             type="button"
             className={`btn ${danger ? 'danger' : 'primary'}`}
-            autoFocus
+            autoFocus={!danger}
             onClick={() => {
               onConfirm();
               onClose();
@@ -261,7 +297,7 @@ export function Confirm({ title, body, danger, onConfirm, onClose }: { title: st
         </>
       }
     >
-      {body && <p className="muted">{body}</p>}
+      <p className="muted">{body ?? t('undoHint')}</p>
     </Modal>
   );
 }
@@ -341,8 +377,22 @@ export function Menu({ trigger, items, align = 'left' }: { trigger: (open: () =>
     };
   }, [anchor]);
   useEffect(() => {
-    if (anchor && menu.current) setPos(floatPos(anchor, menu.current.offsetWidth, menu.current.offsetHeight, align));
+    if (anchor && menu.current) {
+      setPos(floatPos(anchor, menu.current.offsetWidth, menu.current.offsetHeight, align));
+      (menu.current.querySelector('button') as HTMLButtonElement | null)?.focus();
+    }
   }, [anchor, align]);
+  const onMenuKey = (e: React.KeyboardEvent) => {
+    const btns = [...(menu.current?.querySelectorAll('button') ?? [])] as HTMLButtonElement[];
+    const i = btns.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === 'ArrowDown') (e.preventDefault(), btns[(i + 1) % btns.length]?.focus());
+    else if (e.key === 'ArrowUp') (e.preventDefault(), btns[(i - 1 + btns.length) % btns.length]?.focus());
+    else if (e.key === 'Tab' || e.key === 'Escape') {
+      e.preventDefault();
+      setAnchor(null);
+      (wrap.current?.querySelector('button') as HTMLButtonElement | null)?.focus();
+    }
+  };
   return (
     <span className="menu-wrap" ref={wrap}>
       {trigger(() => {
@@ -352,7 +402,7 @@ export function Menu({ trigger, items, align = 'left' }: { trigger: (open: () =>
       })}
       {anchor &&
         createPortal(
-          <span className="menu" role="menu" ref={menu} style={{ position: 'fixed', left: pos?.left ?? -9999, top: pos?.top ?? -9999 }}>
+          <span className="menu" role="menu" ref={menu} onKeyDown={onMenuKey} style={{ position: 'fixed', left: pos?.left ?? -9999, top: pos?.top ?? -9999 }}>
             {items.map((it, i) => (
               <button
                 key={i}

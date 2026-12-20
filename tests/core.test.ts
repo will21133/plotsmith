@@ -82,7 +82,7 @@ test('nice steps and linear ticks', () => {
   assert.equal(niceStep(10, 5), 2);
   assert.equal(niceStep(1, 4), 0.25);
   const t = linearTicks(0, 1, 5);
-  assert.deepEqual(t.ticks.map((x) => x.label), ['0', '0.2', '0.4', '0.6', '0.8', '1.0']);
+  assert.deepEqual(t.ticks.map((x) => x.label), ['0.0', '0.2', '0.4', '0.6', '0.8', '1.0']);
 });
 
 test('tick labels avoid floating point noise and use a real minus sign', () => {

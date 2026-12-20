@@ -24,7 +24,7 @@ export function FigureView({ figure, scene, onPick }: { figure: Figure; scene: S
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  const svg = useMemo(() => sceneToSvg(scene), [scene]);
+  const svg = useMemo(() => sceneToSvg(scene, { id: figure.id }), [scene, figure.id]);
   // 1 pt on screen at 100 % = 96/72 px
   const base = 96 / 72;
   const fit = Math.max(0.1, Math.min((avail.w - 64) / (scene.width * base), (avail.h - 64) / (scene.height * base), 4));

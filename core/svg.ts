@@ -43,11 +43,21 @@ function prim(p: Prim): string {
     }
     case 'text': {
       const tr = p.rot ? ` transform="rotate(${p.rot} ${r2(p.x)} ${r2(p.y)})"` : '';
-      const base = p.runs[0]?.size ?? 8;
+      const base = p.runs.find((r) => r.dy === 0)?.size ?? p.runs[0]?.size ?? 8;
+      const anchor = p.anchor === 'start' ? '' : ` text-anchor="${p.anchor}"`;
+      // A single plain run is one text element; mixed runs (super/subscripts, CJK) flow with relative shifts
+      if (p.runs.length === 1 && p.runs[0].dy === 0 && p.runs[0].size === base) {
+        return `<text x="${r2(p.x)}" y="${r2(p.y)}" font-size="${r2(base)}" fill="${p.color}"${anchor} xml:space="preserve"${tr}>${esc(p.runs[0].text)}</text>`;
+      }
+      let prev = 0;
       const spans = p.runs
-        .map((r) => `<tspan x="${r2(p.x + r.dx)}" y="${r2(p.y + r.dy)}"${r.size !== base ? ` font-size="${r2(r.size)}"` : ''}>${esc(r.text)}</tspan>`)
+        .map((r) => {
+          const dy = r.dy - prev;
+          prev = r.dy;
+          return `<tspan${dy ? ` dy="${r2(dy)}"` : ''}${r.size !== base ? ` font-size="${r2(r.size)}"` : ''}>${esc(r.text)}</tspan>`;
+        })
         .join('');
-      return `<text font-family="${esc(FONT_STACK[p.family])}" font-size="${r2(base)}" fill="${p.color}" xml:space="preserve"${tr}>${spans}</text>`;
+      return `<text x="${r2(p.x)}" y="${r2(p.y)}" font-size="${r2(base)}" fill="${p.color}"${anchor} xml:space="preserve"${tr}>${spans}</text>`;
     }
   }
 }
@@ -56,27 +66,50 @@ export interface SvgOptions {
   /** White background rectangle (default true) */
   background?: boolean;
   title?: string;
+  /** Prefix for element ids, so several figures can be combined in one drawing */
+  id?: string;
 }
+
+const slug = (s: string) => s.replace(/[^A-Za-z0-9\u00C0-\uFFFF]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'layer';
 
 export function sceneToSvg(scene: Scene, opts: SvgOptions = {}): string {
   const { width: W, height: H, clip } = scene;
   const out: string[] = [];
   out.push(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${r2(W / MM)}mm" height="${r2(H / MM)}mm" viewBox="0 0 ${r2(W)} ${r2(H)}" version="1.1">`,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${r2(W / MM)}mm" height="${r2(H / MM)}mm" viewBox="0 0 ${r2(W)} ${r2(H)}" version="1.1" font-family="${esc(FONT_STACK[scene.items.find((i) => i.t === 'text')?.family ?? 'sans'] ?? FONT_STACK.sans)}">`,
   );
   if (opts.title) out.push(`<title>${esc(opts.title)}</title>`);
-  out.push(`<defs><clipPath id="plot"><rect x="${r2(clip.x)}" y="${r2(clip.y)}" width="${r2(clip.w)}" height="${r2(clip.h)}"/></clipPath></defs>`);
+  const uid = slug(opts.id ?? Math.random().toString(36).slice(2, 8));
+  const clipId = `plot-${uid}`;
+  out.push(`<defs><clipPath id="${clipId}"><rect x="${r2(clip.x)}" y="${r2(clip.y)}" width="${r2(clip.w)}" height="${r2(clip.h)}"/></clipPath></defs>`);
   if (opts.background !== false) out.push(`<rect width="100%" height="100%" fill="#FFFFFF"/>`);
+  // Named layers (grid, series …, axes, labels, legend) for editing in Illustrator or Inkscape
+  let group: string | undefined;
   let inClip = false;
+  const used = new Map<string, number>();
+  const open = (g: string) => {
+    const base = `${slug(g)}-${uid}`;
+    const k = (used.get(base) ?? 0) + 1;
+    used.set(base, k);
+    out.push(`<g id="${esc(k > 1 ? `${base}-${k}` : base)}">`);
+  };
   for (const p of scene.items) {
     const c = p.t !== 'text' && !!p.clip;
+    if (p.group !== group) {
+      if (inClip) out.push('</g>');
+      inClip = false;
+      if (group !== undefined) out.push('</g>');
+      group = p.group;
+      if (group !== undefined) open(group);
+    }
     if (c !== inClip) {
-      out.push(c ? '<g clip-path="url(#plot)">' : '</g>');
+      out.push(c ? `<g clip-path="url(#${clipId})">` : '</g>');
       inClip = c;
     }
     out.push(prim(p));
   }
   if (inClip) out.push('</g>');
+  if (group !== undefined) out.push('</g>');
   out.push('</svg>');
   return out.join('\n');
 }

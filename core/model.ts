@@ -16,7 +16,7 @@ export class UserError extends Error {
 }
 
 const id = z.string().min(1).max(64).regex(/^[A-Za-z0-9_-]+$/);
-const color = z.string().regex(/^#[0-9a-fA-F]{6}$/);
+const color = z.string().regex(/^#[0-9a-fA-F]{6}$/, 'Use a colour like #D55E00 (#RRGGBB)');
 const text = (max: number) => z.string().max(max);
 
 export const cellSchema = z.union([z.number().refine(Number.isFinite), z.string().max(2000), z.null()]);
@@ -49,7 +49,7 @@ export const SERIES_KINDS = ['scatter', 'line', 'linesymbol', 'bar', 'histogram'
 export const MARKERS = ['circle', 'square', 'triangle', 'diamond', 'cross', 'plus', 'none'] as const;
 export const FIT_MODELS = ['linear', 'polynomial', 'exponential', 'exp_offset', 'power', 'logarithmic', 'gaussian'] as const;
 export const PALETTES = ['okabe-ito', 'tab10', 'viridis', 'grayscale'] as const;
-export const LEGEND_POSITIONS = ['auto', 'top-right', 'top-left', 'bottom-right', 'bottom-left', 'outside-right', 'none'] as const;
+export const LEGEND_POSITIONS = ['auto', 'top-right', 'top-left', 'bottom-right', 'bottom-left', 'outside-top', 'outside-right', 'none'] as const;
 
 export const fitSchema = z.object({
   model: z.enum(FIT_MODELS),
@@ -63,6 +63,12 @@ export const fitSchema = z.object({
   xmax: z.number().finite().nullable().default(null),
   /** Weight points by 1/σ² using the series' Y-error column */
   weighted: z.boolean().default(false),
+  /** With weights: treat σ as absolute (do not scale errors by reduced χ²) */
+  absoluteSigma: z.boolean().default(false),
+  /** Show parameter uncertainties in the legend equation */
+  showErrors: z.boolean().default(false),
+  /** Custom legend text for the fit (empty = automatic) */
+  label: z.string().max(300).default(''),
 });
 
 export const seriesSchema = z.object({
@@ -184,17 +190,19 @@ export function findSheet(p: Project, sheetRef: string): Sheet {
 
 /** Find a column by id, exact name, or case-insensitive name. */
 export function findColumn(sheet: Sheet, ref: string): Column {
+  const header = (x: Column) => (x.unit ? `${x.name} (${x.unit})` : x.name);
   const c =
     sheet.columns.find((x) => x.id === ref) ??
     sheet.columns.find((x) => x.name === ref) ??
-    sheet.columns.find((x) => x.name.toLowerCase() === ref.toLowerCase());
+    sheet.columns.find((x) => header(x) === ref) ??
+    sheet.columns.find((x) => x.name.toLowerCase() === ref.toLowerCase() || header(x).toLowerCase() === ref.toLowerCase());
   if (!c) throw new UserError(`No column "${ref}" in sheet "${sheet.name}". Columns: ${sheet.columns.map((x) => x.name).join(', ')}`, `数据表“${sheet.name}”中没有列“${ref}”。`);
   return c;
 }
 
 export function findFigure(p: Project, ref: string): Figure {
   const f = p.figures.find((x) => x.id === ref) ?? p.figures.find((x) => x.name === ref);
-  if (!f) throw new UserError(`No figure "${ref}". Figures: ${p.figures.map((x) => x.name).join(', ') || '(none)'}`, `找不到图“${ref}”。`);
+  if (!f) throw new UserError(`No figure "${ref}". Figures: ${p.figures.map((x) => `${x.name} (${x.id})`).join(', ') || '(none)'}`, `找不到图“${ref}”。`);
   return f;
 }
 
@@ -227,10 +235,30 @@ export function rowCount(s: Sheet): number {
 }
 
 /** Size presets in millimetres. */
+/** Size presets in millimetres, each with type and line weights that read well at that size. */
 export const SIZE_PRESETS = [
-  { id: 'single', en: 'Single column', zh: '单栏', width: 85, height: 65 },
-  { id: 'onehalf', en: '1.5 column', zh: '1.5 栏', width: 120, height: 85 },
-  { id: 'double', en: 'Double column', zh: '双栏', width: 175, height: 110 },
-  { id: 'slide', en: 'Slide 16:9', zh: '幻灯片 16:9', width: 240, height: 135 },
-  { id: 'square', en: 'Square', zh: '正方形', width: 80, height: 80 },
+  { id: 'single', en: 'Single column', zh: '单栏', width: 85, height: 65, fontSize: 8, axisWidth: 0.75, lineWidth: 1, markerSize: 4 },
+  { id: 'onehalf', en: '1.5 column', zh: '1.5 栏', width: 120, height: 85, fontSize: 8, axisWidth: 0.75, lineWidth: 1, markerSize: 4 },
+  { id: 'double', en: 'Double column', zh: '双栏', width: 175, height: 110, fontSize: 9, axisWidth: 0.8, lineWidth: 1.2, markerSize: 4.5 },
+  { id: 'square', en: 'Square', zh: '正方形', width: 80, height: 80, fontSize: 8, axisWidth: 0.75, lineWidth: 1, markerSize: 4 },
+  { id: 'slide', en: 'Slide 16:9', zh: '幻灯片 16:9', width: 240, height: 135, fontSize: 18, axisWidth: 1.5, lineWidth: 2.5, markerSize: 8 },
+  { id: 'poster', en: 'Poster panel', zh: '海报', width: 400, height: 300, fontSize: 28, axisWidth: 2.5, lineWidth: 4, markerSize: 12 },
 ] as const;
+
+export type SizePreset = (typeof SIZE_PRESETS)[number];
+
+/** Apply a size preset: page size, type and line weights; series lines and markers scale with it. */
+export function applyPreset(f: Figure, pr: SizePreset): Figure {
+  const from = SIZE_PRESETS.find((x) => x.width === f.width && x.height === f.height) ?? SIZE_PRESETS[0];
+  const kl = pr.lineWidth / from.lineWidth;
+  const km = pr.markerSize / from.markerSize;
+  const r = (v: number) => Math.round(v * 100) / 100;
+  return {
+    ...f,
+    width: pr.width,
+    height: pr.height,
+    fontSize: pr.fontSize,
+    axisWidth: pr.axisWidth,
+    series: f.series.map((s) => ({ ...s, lineWidth: Math.min(10, r(s.lineWidth * kl)), markerSize: Math.min(30, r(s.markerSize * km)) })),
+  };
+}

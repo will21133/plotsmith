@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { fitModel } from '../core/fit.ts';
 import { makeScale } from '../core/scale.ts';
 import { renderFigure, literal } from '../core/render.ts';
+import { sceneToSvg } from '../core/svg.ts';
 import { figure, series } from '../core/examples.ts';
 import { sheetFromColumns } from '../core/table.ts';
 import { emptyProject, fitSchema } from '../core/model.ts';
@@ -147,4 +148,72 @@ test('over-long axis titles shrink to stay on the page', () => {
     if (it.rot === 0) assert.ok(it.x + it.runs[0].dx >= -0.5 && it.x + w <= sc.width + 0.5, 'x title fits');
   }
   assert.ok(sc.warnings.some((w) => /too long/.test(w.en)));
+});
+
+test('Gaussian area uncertainty uses the full covariance', async () => {
+  const { fitModel } = await import('../core/fit.ts');
+  let seed = 7;
+  const rnd = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296) - 0.5;
+  const x = Array.from({ length: 81 }, (_, i) => 5 + i * 0.1);
+  const y = x.map((t) => 2 + 10 * Math.exp(-((t - 9.3) ** 2) / (2 * 1.2 ** 2)) + rnd() * 0.6);
+  const r = fitModel('gaussian', x, y);
+  const [, A, , w] = r.params;
+  const k = Math.sqrt(2 * Math.PI);
+  const g = [0, Math.abs(w) * k, 0, A * k];
+  let v = 0;
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) v += g[i] * r.cov[i][j] * g[j];
+  const area = r.derived.find((d) => d.name === 'Area')!;
+  assert.ok(Math.abs(area.stderr - Math.sqrt(v)) < 1e-12);
+  // With correlated A and w, the result differs from the naive quadrature sum
+  const naive = Math.abs(area.value) * Math.hypot(r.stderr[1] / A, r.stderr[3] / w);
+  assert.ok(Math.abs(area.stderr - naive) / naive > 0.01);
+});
+
+test('quick plot pairs "X SD" columns by name and cycles marker shapes', () => {
+  const p = emptyProject();
+  const s = sheetFromColumns('d', [
+    { name: 'Day', values: [0, 2, 4] },
+    { name: 'Control', unit: 'cm', values: [1, 2, 3] },
+    { name: 'Nitrogen', unit: 'cm', values: [1, 3, 5] },
+    { name: 'Control SD', values: [0.1, 0.1, 0.2] },
+    { name: 'Nitrogen SD', values: [0.2, 0.2, 0.3] },
+  ]);
+  p.sheets.push(s);
+  const f = quickFigure(p, s, 'scatter', []);
+  assert.equal(f.series.length, 2);
+  assert.equal(f.series[0].yErr, s.columns[3].id);
+  assert.equal(f.series[1].yErr, s.columns[4].id);
+  assert.notEqual(f.series[0].marker, f.series[1].marker);
+  p.figures.push(f);
+  const sc = renderFigure(p, f);
+  const texts = sc.items.filter((i) => i.t === 'text').map((i) => (i as any).runs.map((r: any) => r.text).join(''));
+  assert.ok(texts.includes('Value (cm)'), texts.join(' | '));
+});
+
+test('integer data gets integer ticks and lines end at the data', () => {
+  const s = makeScale({ dataMin: 0, dataMax: 14, min: null, max: null, log: false, pad: false, includeZero: false, target: 6, integer: true });
+  assert.equal(s.min, 0);
+  assert.equal(s.max, 14);
+  assert.ok(s.ticks.every((t) => Number.isInteger(t.v)), s.ticks.map((t) => t.label).join(' '));
+  const step = makeScale({ dataMin: 0, dataMax: 14, min: null, max: null, log: false, pad: true, includeZero: false, target: 6, step: 2, integer: true });
+  assert.ok(step.min > -1 && step.max < 15, `${step.min}..${step.max}`);
+});
+
+test('slide preset scales type and line weights', async () => {
+  const { applyPreset, SIZE_PRESETS } = await import('../core/model.ts');
+  const f = figure({ name: 'f', series: [] });
+  const g = applyPreset({ ...f, series: [series({ kind: 'scatter', sheetId: 's1', y: 'c1' })] }, SIZE_PRESETS.find((x) => x.id === 'slide')!);
+  assert.equal(g.fontSize, 18);
+  assert.equal(g.series[0].lineWidth, 2.5);
+  assert.equal(g.series[0].markerSize, 8);
+});
+
+test('SVG has named layers, a unique clip id and anchored text', () => {
+  const { p, s } = bars();
+  p.figures.push(figure({ name: 'f', series: [series({ kind: 'bar', sheetId: s.id, x: s.columns[0].id, y: s.columns[1].id })] }));
+  const svg = sceneToSvg(renderFigure(p, p.figures[0]), { id: 'fig1' });
+  assert.match(svg, /<g id="axes-fig1">/);
+  assert.match(svg, /<g id="series-K-IC-25-C-fig1">/);
+  assert.match(svg, /clip-path="url\(#plot-fig1\)"/);
+  assert.match(svg, /text-anchor="middle"/);
 });

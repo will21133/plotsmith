@@ -130,7 +130,8 @@ export function ImportDialog({ onClose, onImport, initialText, initialName }: { 
 }
 
 export function savedToast(s: Saved) {
-  toast(t('savedTo', { path: s.path }), 'info', { label: t('showInFolder'), run: () => api.reveal(s.path).catch(() => {}) });
+  // File name only: the full path is one click away
+  toast(t('savedTo', { path: s.name }), 'info', { label: t('showInFolder'), run: () => api.reveal(s.path).catch(() => {}) });
 }
 
 export function ExportDialog({ projectId, figure, flush, onClose }: { projectId: string; figure: Figure; flush: () => Promise<void>; onClose: () => void }) {
@@ -186,7 +187,9 @@ export function ExportDialog({ projectId, figure, flush, onClose }: { projectId:
         </>
       )}
       <Row label={t('fileName')}>
-        <TextInput value={name} onChange={setName} />
+        <span onKeyDown={(e) => e.key === 'Enter' && setTimeout(run, 0)}>
+          <TextInput value={name} onChange={setName} />
+        </span>
       </Row>
     </Modal>
   );

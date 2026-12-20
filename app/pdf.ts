@@ -7,7 +7,7 @@ import { deflateSync } from 'node:zlib';
 import { join } from 'node:path';
 import { TrueTypeFont } from '../core/ttf.ts';
 import type { Scene, Prim, PathCmd } from '../core/scene.ts';
-import type { FontFamily } from '../core/text.ts';
+import { charWidth, type FontFamily } from '../core/text.ts';
 
 type Cand = [string, number];
 
@@ -190,8 +190,16 @@ export function sceneToPdf(scene: Scene, opts: PdfOptions = {}): Buffer {
       const a = (t.rot * Math.PI) / 180;
       ops.push(`${n(Math.cos(a))} ${n(Math.sin(a))} ${n(-Math.sin(a))} ${n(Math.cos(a))} ${n(t.x)} ${n(t.y)} cm`);
     } else ops.push(`1 0 0 1 ${n(t.x)} ${n(t.y)} cm`);
+    // Measure with the real glyphs, then place: runs flow one after another from the anchor
+    const advance = (ch: string, size: number) => {
+      const cp = ch.codePointAt(0)!;
+      const font = opts.noSystemFonts ? null : chain(t.family).find(cp);
+      return font ? (font.advance(font.glyphIndex(cp)) * size) / font.unitsPerEm : (charWidth(ch, t.family) * size) / 1000;
+    };
+    let total = 0;
+    for (const r of t.runs) for (const ch of r.text) total += advance(ch, r.size);
+    let pen = t.anchor === 'middle' ? -total / 2 : t.anchor === 'end' ? -total : 0;
     for (const r of t.runs) {
-      let pen = r.dx;
       for (const ch of r.text) {
         const cp = ch.codePointAt(0)!;
         const font = opts.noSystemFonts ? null : chain(t.family).find(cp);
@@ -231,7 +239,7 @@ export function sceneToPdf(scene: Scene, opts: PdfOptions = {}): Buffer {
             usedStd.add(F);
             ops.push('BT', `/${F} ${n(r.size)} Tf`, `1 0 0 -1 ${n(pen)} ${n(r.dy)} Tm`, `${pdfString([code])} Tj`, 'ET');
           }
-          pen += (r.size * 556) / 1000;
+          pen += (charWidth(ch, t.family) * r.size) / 1000;
         }
       }
     }

@@ -79,7 +79,7 @@ export function exportFigure(p: Project, figureRef: string, format: ExportFormat
   const scene = renderFigure(p, f, { lang: opts.lang });
   switch (format) {
     case 'svg':
-      return { data: sceneToSvg(scene, { title: f.name }), mime: 'image/svg+xml', ext: 'svg', warnings: scene.warnings };
+      return { data: sceneToSvg(scene, { title: f.name, id: f.id }), mime: 'image/svg+xml', ext: 'svg', warnings: scene.warnings };
     case 'png': {
       const dpi = Math.max(72, Math.min(1200, Math.round(opts.dpi ?? 300)));
       const px = (f.width / 25.4) * dpi * ((f.height / 25.4) * dpi);

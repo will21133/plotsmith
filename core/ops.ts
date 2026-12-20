@@ -32,13 +32,95 @@ export function fitFromSpec(f: NonNullable<SeriesSpec['fit']>) {
     xmin: f.x_min ?? null,
     xmax: f.x_max ?? null,
     weighted: f.weighted ?? false,
+    absoluteSigma: f.absolute_sigma ?? false,
+    showErrors: f.show_errors ?? false,
+    label: f.label ?? '',
   });
+}
+
+/** Copy the look of one figure (size, fonts, frame, ticks, palette, legend, grid) onto another, keeping its data, labels and limits. */
+export function withStyle(target: Figure, src: Figure): Figure {
+  return {
+    ...target,
+    width: src.width,
+    height: src.height,
+    fontFamily: src.fontFamily,
+    fontSize: src.fontSize,
+    axisWidth: src.axisWidth,
+    palette: src.palette,
+    frame: src.frame,
+    ticks: src.ticks,
+    mirrorTicks: src.mirrorTicks,
+    legend: src.legend,
+    x: { ...target.x, grid: src.x.grid, minorTicks: src.x.minorTicks },
+    y: { ...target.y, grid: src.y.grid, minorTicks: src.y.minorTicks },
+  };
+}
+
+/** A figure in the same shape (snake_case) as the MCP create/update inputs, so it can be passed back. */
+export function figureSpec(p: Project, ref: string) {
+  const f = findFigure(p, ref);
+  const axis = (a: Figure['x']) => ({ label: a.label, scale: a.scale, min: a.min, max: a.max, grid: a.grid, minor_ticks: a.minorTicks, step: a.step });
+  return {
+    id: f.id,
+    name: f.name,
+    title: f.title,
+    width_mm: f.width,
+    height_mm: f.height,
+    font_family: f.fontFamily,
+    font_size: f.fontSize,
+    axis_width: f.axisWidth,
+    palette: f.palette,
+    legend: f.legend,
+    frame: f.frame,
+    ticks: f.ticks,
+    mirror_ticks: f.mirrorTicks,
+    x_axis: axis(f.x),
+    y_axis: axis(f.y),
+    series: f.series.map((s) => {
+      const sheet = p.sheets.find((x) => x.id === s.sheetId);
+      const col = (id: string | null) => (id ? (sheet?.columns.find((c) => c.id === id)?.name ?? id) : null);
+      return {
+        id: s.id,
+        sheet: sheet?.name,
+        kind: s.kind,
+        x: col(s.x),
+        y: col(s.y),
+        y_error: col(s.yErr),
+        x_error: col(s.xErr),
+        label: s.label,
+        color: s.color,
+        marker: s.marker,
+        marker_size: s.markerSize,
+        line_width: s.lineWidth,
+        line_style: s.lineStyle,
+        filled: s.filled,
+        bins: s.bins,
+        fit: s.fit && {
+          model: s.fit.model,
+          degree: s.fit.degree,
+          show_equation: s.fit.showEquation,
+          show_errors: s.fit.showErrors,
+          label: s.fit.label,
+          color: s.fit.color,
+          line_style: s.fit.lineStyle,
+          x_min: s.fit.xmin,
+          x_max: s.fit.xmax,
+          weighted: s.fit.weighted,
+          absolute_sigma: s.fit.absoluteSigma,
+        },
+      };
+    }),
+  };
 }
 
 export function uniqueName(existing: string[], base: string): string {
   const set = new Set(existing);
   if (!set.has(base)) return base;
-  for (let i = 2; ; i++) if (!set.has(`${base} ${i}`)) return `${base} ${i}`;
+  // "Figure 2" → "Figure 3", not "Figure 2 2"
+  const m = base.match(/^(.*?)\s+(\d+)$/);
+  const stem = m ? m[1] : base;
+  for (let i = m ? Number(m[2]) + 1 : 2; ; i++) if (!set.has(`${stem} ${i}`)) return `${stem} ${i}`;
 }
 
 export interface SeriesSpec {
@@ -56,7 +138,7 @@ export interface SeriesSpec {
   line_style?: Series['lineStyle'];
   filled?: boolean;
   bins?: number | null;
-  fit?: { model: FitModel; degree?: number; show_equation?: boolean; color?: string | null; line_style?: 'solid' | 'dash' | 'dot'; x_min?: number | null; x_max?: number | null; weighted?: boolean } | null;
+  fit?: { model: FitModel; degree?: number; show_equation?: boolean; color?: string | null; line_style?: 'solid' | 'dash' | 'dot'; x_min?: number | null; x_max?: number | null; weighted?: boolean; absolute_sigma?: boolean; show_errors?: boolean; label?: string } | null;
 }
 
 /** Build a series from column names (or ids). */
@@ -109,13 +191,25 @@ export function quickFigure(p: Project, sheet: Sheet, kind: SeriesKind, columnId
     throw new UserError('Choose at least one numeric column.', '请至少选择一列数值。');
   }
   const series: Series[] = [];
+  const markers: Series['marker'][] = ['circle', 'square', 'triangle', 'diamond', 'cross', 'plus'];
+  const errs = rest.filter((c) => isErr(c.name));
+  const used = new Set<string>();
+  // An error column belongs to the series whose name it starts with ("Control SD" → "Control"); otherwise the next column
+  const errorFor = (c: (typeof rest)[number], i: number) => {
+    const byName = errs.find((e) => !used.has(e.id) && e.name.trim().toLowerCase().startsWith(c.name.trim().toLowerCase()) && e.name.length > c.name.length);
+    if (byName) return byName;
+    const next = rest[i + 1];
+    return next && isErr(next.name) && !used.has(next.id) && !errs.some((e) => e.id === next.id && rest.some((o) => o !== c && !isErr(o.name) && e.name.toLowerCase().startsWith(o.name.toLowerCase()) && e.name.length > o.name.length)) ? next : null;
+  };
   for (let i = 0; i < rest.length; i++) {
     const c = rest[i];
     if (isTextColumn(c)) continue;
-    if (kind !== 'histogram' && kind !== 'box' && isErr(c.name) && series.length) continue;
-    const next = rest[i + 1];
-    const err = next && kind !== 'histogram' && kind !== 'box' && isErr(next.name) ? next.id : null;
-    series.push(makeSeries(sheet, { kind, x, y: c.id, y_error: err }));
+    if (kind !== 'histogram' && kind !== 'box' && isErr(c.name) && (series.length || used.has(c.id))) continue;
+    const err = kind !== 'histogram' && kind !== 'box' ? errorFor(c, i) : null;
+    if (err) used.add(err.id);
+    const spec: SeriesSpec = { kind, x, y: c.id, y_error: err?.id ?? null };
+    if (kind === 'scatter' || kind === 'linesymbol') spec.marker = markers[series.length % markers.length];
+    series.push(makeSeries(sheet, spec));
   }
   if (!series.length) throw new UserError('Choose at least one numeric column.', '请至少选择一列数值。');
   return figureSchema.parse({

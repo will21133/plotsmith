@@ -8,6 +8,7 @@ import {
   PALETTES,
   SERIES_KINDS,
   SIZE_PRESETS,
+  applyPreset,
   isTextColumn,
   type Axis,
   type Figure,
@@ -40,44 +41,44 @@ export function Inspector({ project, figure, scene, update }: { project: Project
             options={[...SIZE_PRESETS.map((p) => ({ value: p.id as string, label: `${lang === 'zh' ? p.zh : p.en} · ${p.width}×${p.height}` })), { value: 'custom', label: t('custom') }]}
             onChange={(v) => {
               const p = SIZE_PRESETS.find((x) => x.id === v);
-              if (p) update((f) => ({ ...f, width: p.width, height: p.height }));
+              // Presets also set type and line weights that suit the size (slides, posters)
+              if (p) update((f) => applyPreset(f, p));
             }}
           />
         </Row>
-        <div className="pair">
-          <Row label={t('width')}>
+        <Row label={t('widthHeight')}>
+          <span className="range">
             <NumberInput value={figure.width} min={20} max={600} step={1} suffix="mm" onChange={(v) => set('width', v ?? figure.width)} />
-          </Row>
-          <Row label={t('height')}>
+            <span className="muted">×</span>
             <NumberInput value={figure.height} min={20} max={600} step={1} suffix="mm" onChange={(v) => set('height', v ?? figure.height)} />
-          </Row>
-        </div>
+          </span>
+        </Row>
         <Row label={t('font')}>
           <Segmented value={figure.fontFamily} options={[{ value: 'sans', label: 'Arial' }, { value: 'serif', label: 'Times' }]} onChange={(v) => set('fontFamily', v)} />
         </Row>
-        <div className="pair">
-          <Row label={t('fontSize')}>
-            <NumberInput value={figure.fontSize} min={4} max={36} step={0.5} suffix="pt" onChange={(v) => set('fontSize', v ?? figure.fontSize)} />
-          </Row>
-          <Row label={t('axisWidth')}>
-            <NumberInput value={figure.axisWidth} min={0.1} max={5} step={0.25} suffix="pt" onChange={(v) => set('axisWidth', v ?? figure.axisWidth)} />
-          </Row>
-        </div>
+        <Row label={t('fontSize')}>
+          <NumberInput value={figure.fontSize} min={4} max={36} step={0.5} suffix="pt" onChange={(v) => set('fontSize', v ?? figure.fontSize)} />
+        </Row>
+        <Row label={t('axisWidth')}>
+          <NumberInput value={figure.axisWidth} min={0.1} max={5} step={0.25} suffix="pt" onChange={(v) => set('axisWidth', v ?? figure.axisWidth)} />
+        </Row>
         <Row label={t('palette')}>
           <Select value={figure.palette} options={PALETTES.map((p) => ({ value: p, label: t(`palette.${p}` as Key) }))} onChange={(v) => set('palette', v)} />
         </Row>
         <Row label={t('legend')}>
           <Select value={figure.legend} options={LEGEND_POSITIONS.map((p) => ({ value: p, label: t(`legend.${p}` as Key) }))} onChange={(v) => set('legend', v)} />
         </Row>
-        <div className="pair">
-          <Row label={t('frame')}>
-            <Segmented value={figure.frame} options={[{ value: 'open', label: t('frameOpen') }, { value: 'box', label: t('frameBox') }]} onChange={(v) => set('frame', v)} />
-          </Row>
-          <Row label={t('ticks')}>
-            <Segmented value={figure.ticks} options={[{ value: 'out', label: t('ticksOut') }, { value: 'in', label: t('ticksIn') }]} onChange={(v) => set('ticks', v)} />
-          </Row>
-        </div>
-        {figure.frame === 'box' && <Check label={t('mirrorTicks')} checked={figure.mirrorTicks} onChange={(v) => set('mirrorTicks', v)} />}
+        <Row label={t('frame')}>
+          <Segmented value={figure.frame} options={[{ value: 'open', label: t('frameOpen') }, { value: 'box', label: t('frameBox') }]} onChange={(v) => set('frame', v)} />
+        </Row>
+        <Row label={t('ticks')}>
+          <Segmented value={figure.ticks} options={[{ value: 'out', label: t('ticksOut') }, { value: 'in', label: t('ticksIn') }]} onChange={(v) => set('ticks', v)} />
+        </Row>
+        {figure.frame === 'box' && (
+          <div className="checks indent">
+            <Check label={t('mirrorTicks')} checked={figure.mirrorTicks} onChange={(v) => set('mirrorTicks', v)} />
+          </div>
+        )}
         <Row label={t('title')}>
           <TextInput value={figure.title} onChange={(v) => set('title', v)} />
         </Row>
@@ -154,20 +155,19 @@ function AxisSection({ title, axis, onChange, id }: { title: string; axis: Axis;
       <Row label={t('scale')}>
         <Segmented value={axis.scale} options={[{ value: 'linear', label: t('linear') }, { value: 'log', label: t('log') }]} onChange={(v) => set('scale', v)} />
       </Row>
-      <div className="pair">
-        <Row label={t('min')}>
-          <NumberInput value={axis.min} nullable placeholder={t('auto')} onChange={(v) => set('min', v)} />
-        </Row>
-        <Row label={t('max')}>
-          <NumberInput value={axis.max} nullable placeholder={t('auto')} onChange={(v) => set('max', v)} />
-        </Row>
-      </div>
+      <Row label={t('range')}>
+        <span className="range">
+          <NumberInput value={axis.min} nullable placeholder={t('min')} onChange={(v) => set('min', v)} />
+          <span className="muted">–</span>
+          <NumberInput value={axis.max} nullable placeholder={t('max')} onChange={(v) => set('max', v)} />
+        </span>
+      </Row>
       {axis.scale === 'linear' && (
         <Row label={t('tickStep')}>
           <NumberInput value={axis.step} nullable min={0} placeholder={t('auto')} onChange={(v) => set('step', v && v > 0 ? v : null)} />
         </Row>
       )}
-      <div className="checks">
+      <div className="checks indent">
         <Check label={t('grid')} checked={axis.grid} onChange={(v) => set('grid', v)} />
         <Check label={t('minorTicks')} checked={axis.minorTicks} onChange={(v) => set('minorTicks', v)} />
       </div>
@@ -206,7 +206,7 @@ function SeriesCard({
   const hasLine = s.kind === 'line' || s.kind === 'linesymbol';
   const canFit = s.kind !== 'histogram' && s.kind !== 'box';
   return (
-    <div className="card">
+    <div className="card" id={`card-${s.id}`}>
       <div className="card-head">
         <span className="swatch" style={{ background: s.color ?? autoColor }} />
         <span className="card-title">{s.label || yName || `${t('series')} ${index + 1}`}</span>
@@ -267,54 +267,54 @@ function SeriesCard({
         <ColorInput value={s.color} auto={autoColor} onChange={(v) => set('color', v)} />
       </Row>
       {hasMarker && (
-        <div className="pair">
-          <Row label={t('marker')}>
+        <Row label={t('marker')}>
+          <span className="range wide2">
             <Select value={s.marker} options={MARKERS.map((m) => ({ value: m, label: t(`marker.${m}` as Key) }))} onChange={(v) => set('marker', v)} />
-          </Row>
-          <Row label={t('markerSize')}>
             <NumberInput value={s.markerSize} min={0.5} max={30} step={0.5} suffix="pt" onChange={(v) => set('markerSize', v ?? s.markerSize)} />
-          </Row>
+          </span>
+        </Row>
+      )}
+      {hasMarker && (
+        <div className="checks indent">
+          <Check label={t('filled')} checked={s.filled} onChange={(v) => set('filled', v)} />
         </div>
       )}
-      {hasMarker && <Check label={t('filled')} checked={s.filled} onChange={(v) => set('filled', v)} />}
-      <div className="pair">
-        <Row label={t('lineWidth')}>
-          <NumberInput value={s.lineWidth} min={0.1} max={10} step={0.25} suffix="pt" onChange={(v) => set('lineWidth', v ?? s.lineWidth)} />
-        </Row>
-        {hasLine && (
-          <Row label={t('lineStyle')}>
+      <Row label={t('lineRow')}>
+        {hasLine ? (
+          <span className="range wide2">
             <Select value={s.lineStyle} options={(['solid', 'dash', 'dot'] as const).map((v) => ({ value: v, label: t(v) }))} onChange={(v) => set('lineStyle', v)} />
-          </Row>
+            <NumberInput value={s.lineWidth} min={0.1} max={10} step={0.25} suffix="pt" onChange={(v) => set('lineWidth', v ?? s.lineWidth)} />
+          </span>
+        ) : (
+          <NumberInput value={s.lineWidth} min={0.1} max={10} step={0.25} suffix="pt" onChange={(v) => set('lineWidth', v ?? s.lineWidth)} />
         )}
-        {s.kind === 'histogram' && (
-          <Row label={t('bins')}>
-            <NumberInput value={s.bins} nullable min={1} max={500} step={1} placeholder={t('auto')} onChange={(v) => set('bins', v === null ? null : Math.round(v))} />
-          </Row>
-        )}
-      </div>
+      </Row>
+      {s.kind === 'histogram' && (
+        <Row label={t('bins')}>
+          <NumberInput value={s.bins} nullable min={1} max={500} step={1} placeholder={t('auto')} onChange={(v) => set('bins', v === null ? null : Math.round(v))} />
+        </Row>
+      )}
       {canFit && (
         <>
-          <div className="pair">
-            <Row label={t('fit')}>
-              <Select
-                value={s.fit?.model ?? ''}
-                options={[{ value: '', label: t('none') }, ...FIT_MODELS.map((m) => ({ value: m, label: MODEL_INFO[m][lang] }))]}
-                onChange={(v) => set('fit', v ? fitSchema.parse({ ...(s.fit ?? {}), model: v as FitModel }) : null)}
-              />
+          <Row label={t('fit')}>
+            <Select
+              value={s.fit?.model ?? ''}
+              options={[{ value: '', label: t('none') }, ...FIT_MODELS.map((m) => ({ value: m, label: MODEL_INFO[m][lang] }))]}
+              onChange={(v) => set('fit', v ? fitSchema.parse({ ...(s.fit ?? {}), model: v as FitModel }) : null)}
+            />
+          </Row>
+          {s.fit?.model === 'polynomial' && (
+            <Row label={t('degree')}>
+              <NumberInput value={s.fit.degree} min={2} max={6} step={1} onChange={(v) => set('fit', { ...s.fit!, degree: Math.round(v ?? 2) })} />
             </Row>
-            {s.fit?.model === 'polynomial' && (
-              <Row label={t('degree')}>
-                <NumberInput value={s.fit.degree} min={2} max={6} step={1} onChange={(v) => set('fit', { ...s.fit!, degree: Math.round(v ?? 2) })} />
-              </Row>
-            )}
-          </div>
+          )}
           {s.fit && (
             <>
               <Row label={t('fitColor')}>
-                <ColorInput value={s.fit.color} auto={s.color ?? autoColor} onChange={(v) => set('fit', { ...s.fit!, color: v })} />
-              </Row>
-              <Row label={t('lineStyle')}>
-                <Select value={s.fit.lineStyle} options={(['solid', 'dash', 'dot'] as const).map((v) => ({ value: v, label: t(v) }))} onChange={(v) => set('fit', { ...s.fit!, lineStyle: v })} />
+                <span className="range wide2">
+                  <ColorInput value={s.fit.color} auto={s.color ?? autoColor} onChange={(v) => set('fit', { ...s.fit!, color: v })} />
+                  <Select value={s.fit.lineStyle} options={(['solid', 'dash', 'dot'] as const).map((v) => ({ value: v, label: t(v) }))} onChange={(v) => set('fit', { ...s.fit!, lineStyle: v })} />
+                </span>
               </Row>
               <Row label={t('fitRange')}>
                 <span className="range">
@@ -323,9 +323,14 @@ function SeriesCard({
                   <NumberInput value={s.fit.xmax} nullable placeholder={t('auto')} onChange={(v) => set('fit', { ...s.fit!, xmax: v })} />
                 </span>
               </Row>
-              <div className="checks">
+              <Row label={t('fitLabel')}>
+                <TextInput value={s.fit.label} placeholder={t('auto')} onChange={(v) => set('fit', { ...s.fit!, label: v })} />
+              </Row>
+              <div className="checks indent column">
                 <Check label={t('showEquation')} checked={s.fit.showEquation} onChange={(v) => set('fit', { ...s.fit!, showEquation: v })} />
+                {s.fit.showEquation && <Check label={t('showErrors')} checked={s.fit.showErrors} onChange={(v) => set('fit', { ...s.fit!, showErrors: v })} />}
                 <Check label={t('weighted')} checked={s.fit.weighted} onChange={(v) => set('fit', { ...s.fit!, weighted: v })} />
+                {s.fit.weighted && <Check label={t('absoluteSigma')} checked={s.fit.absoluteSigma} onChange={(v) => set('fit', { ...s.fit!, absoluteSigma: v })} />}
               </div>
             </>
           )}

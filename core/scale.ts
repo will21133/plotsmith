@@ -17,12 +17,14 @@ export interface AxisScale {
 
 const MANT = [1, 2, 2.5, 5, 10];
 
-export function niceStep(range: number, target: number): number {
+export function niceStep(range: number, target: number, integer = false): number {
   const raw = range / Math.max(1, target);
   const e = Math.floor(Math.log10(raw));
   const f = raw / 10 ** e;
-  const m = MANT.find((x) => f <= x * 1.0000001) ?? 10;
-  return m * 10 ** e;
+  // Integer data (counts, days, years) never gets steps like 2.5 or 0.5
+  const mant = integer ? [1, 2, 5, 10] : MANT;
+  const m = mant.find((x) => f <= x * 1.0000001) ?? 10;
+  return integer ? Math.max(1, m * 10 ** e) : m * 10 ** e;
 }
 
 /** Decimal places needed to show multiples of `step` exactly. */
@@ -38,7 +40,8 @@ const MINUS = '−';
 
 /** Label for a tick. Large and tiny magnitudes use m×10^{e}. */
 export function formatTick(v: number, step: number, maxAbs: number): string {
-  if (Math.abs(v) < step * 1e-9) return '0';
+  // Zero gets the same number of decimals as the other labels ("0.00", "0.25", …)
+  if (Math.abs(v) < step * 1e-9) return maxAbs >= 1e5 || maxAbs < 1e-3 ? '0' : (0).toFixed(decimalsFor(step));
   if (maxAbs >= 1e5 || maxAbs < 1e-3) {
     const e = Math.floor(Math.log10(Math.abs(v)) + 1e-9);
     const m = v / 10 ** e;
@@ -49,8 +52,8 @@ export function formatTick(v: number, step: number, maxAbs: number): string {
   return v.toFixed(decimalsFor(step)).replace('-', MINUS);
 }
 
-export function linearTicks(min: number, max: number, target: number, fixedStep: number | null = null) {
-  const step = fixedStep && fixedStep > 0 && (max - min) / fixedStep <= 200 ? fixedStep : niceStep(max - min, target);
+export function linearTicks(min: number, max: number, target: number, fixedStep: number | null = null, integer = false) {
+  const step = fixedStep && fixedStep > 0 && (max - min) / fixedStep <= 200 ? fixedStep : niceStep(max - min, target, integer);
   const ticks: Tick[] = [];
   const minor: number[] = [];
   const maxAbs = Math.max(Math.abs(min), Math.abs(max));
@@ -117,6 +120,8 @@ export interface RangeRequest {
   target: number;
   /** Fixed major tick spacing (linear axes only) */
   step?: number | null;
+  /** All data values are whole numbers */
+  integer?: boolean;
 }
 
 /** Choose axis bounds and ticks. Automatic bounds snap outward to a minor tick (linear) or a decade (log). */
@@ -153,6 +158,10 @@ export function makeScale(r: RangeRequest): AxisScale {
   if (r.includeZero) {
     lo = Math.min(lo, 0);
     hi = Math.max(hi, 0);
+  } else if (r.min === null && r.max === null && Number.isFinite(lo) && Number.isFinite(hi)) {
+    // Data starting close to zero keeps zero on the axis, whatever the figure size
+    if (lo > 0 && lo < 0.2 * hi) lo = 0;
+    else if (hi < 0 && hi > 0.2 * lo) hi = 0;
   }
   if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
     lo = 0;
@@ -169,18 +178,18 @@ export function makeScale(r: RangeRequest): AxisScale {
   if (r.max !== null && r.min === null && min >= max) min = max - Math.abs(max || 1);
   if (r.min === null || r.max === null) {
     const span = max - min;
+    // Markers get a little room; lines end exactly at the data. Limits never jump to a tick beyond the data.
     const pad = r.pad ? span * 0.04 : 0;
     const fixed = r.step && r.step > 0 && span / r.step <= 200 ? r.step : null;
-    const step = fixed ?? niceStep(span, r.target);
-    // With a fixed step, automatic limits land on major ticks
-    const ms = fixed ? step : step / 2;
-    const zeroLo = r.includeZero && lo === 0;
-    const zeroHi = r.includeZero && hi === 0;
-    if (r.min === null) min = zeroLo ? 0 : Math.floor((min - pad) / ms + 1e-9) * ms;
-    if (r.max === null) max = zeroHi ? 0 : r.includeZero ? Math.ceil((max - pad * 0) / step - 1e-9) * step : Math.ceil((max + pad) / ms - 1e-9) * ms;
+    const step = fixed ?? niceStep(span, r.target, r.integer);
+    const zeroLo = lo === 0 && (r.includeZero || !r.pad);
+    const zeroHi = hi === 0 && (r.includeZero || !r.pad);
+    if (r.min === null) min = zeroLo ? 0 : min - pad;
+    // Bars and histograms rise to the next major tick, so the top of the axis is labelled
+    if (r.max === null) max = zeroHi ? 0 : r.includeZero ? Math.ceil(max / step - 1e-9) * step : max + pad;
   }
   if (max <= min) max = min + 1;
-  const t = linearTicks(min, max, r.target, r.step ?? null);
+  const t = linearTicks(min, max, r.target, r.step ?? null, r.integer);
   return { kind: 'linear', min, max, ticks: t.ticks, minor: t.minor, norm: (v) => (v - min) / (max - min) };
 }
 

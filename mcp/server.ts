@@ -25,10 +25,10 @@ import {
   type Project,
 } from '../core/model.ts';
 import { parseTable, sheetFromColumns, sheetFromTable } from '../core/table.ts';
-import { describeFigure, describeSheet, fitFromSpec, makeSeries, patchFigure, patchSeries, projectOutline, quickFigure, uniqueName, type SeriesSpec } from '../core/ops.ts';
+import { describeSheet, figureSpec, fitFromSpec, makeSeries, patchFigure, patchSeries, projectOutline, quickFigure, removeSheet, uniqueName, withStyle, type SeriesSpec } from '../core/ops.ts';
 import { fitModel, MODEL_INFO } from '../core/fit.ts';
 import { exampleProject } from '../core/examples.ts';
-import { figureSchema } from '../core/model.ts';
+import { applyPreset, figureSchema, type Figure } from '../core/model.ts';
 import { renderFigure } from '../core/render.ts';
 import { Store } from '../app/store.ts';
 import { exportFigure, type ExportFormat } from '../app/export.ts';
@@ -47,7 +47,12 @@ export function createMcpServer(store: Store): McpServer {
   const ok = (data: unknown) => ({ content: [{ type: 'text' as const, text: typeof data === 'string' ? data : JSON.stringify(data, null, 2) }] });
   const fail = (e: unknown) => ({
     isError: true,
-    content: [{ type: 'text' as const, text: e instanceof UserError ? e.message : `Unexpected error: ${(e as Error)?.message ?? e}` }],
+    content: [
+      {
+        type: 'text' as const,
+        text: e instanceof UserError ? (e.message === 'Project not found.' ? 'Project not found. Call list_projects to see project ids.' : e.message) : `Unexpected error: ${(e as Error)?.message ?? e}`,
+      },
+    ],
   });
   const wrap =
     <A,>(fn: (a: A) => Promise<unknown> | unknown) =>
@@ -80,11 +85,14 @@ export function createMcpServer(store: Store): McpServer {
       model: z.enum(FIT_MODELS).describe(Object.entries(MODEL_INFO).map(([k, v]) => `${k}: ${v.formula(2)}`).join('; ')),
       degree: z.number().int().min(2).max(6).optional().describe('Polynomial degree (2–6)'),
       show_equation: z.boolean().optional().describe('Show the fitted equation and R² in the legend (default true)'),
-      color: z.string().regex(/^#[0-9a-fA-F]{6}$/).nullable().optional().describe('Fit-line colour; omit to use the series colour'),
+      color: z.string().regex(/^#[0-9a-fA-F]{6}$/, 'Use a colour like #D55E00 (#RRGGBB)').nullable().optional().describe('Fit-line colour; omit to use the series colour'),
       line_style: z.enum(['solid', 'dash', 'dot']).optional(),
       x_min: z.number().nullable().optional().describe('Only fit points with x ≥ x_min'),
       x_max: z.number().nullable().optional().describe('Only fit points with x ≤ x_max'),
       weighted: z.boolean().optional().describe('Weight points by 1/σ² from the series y_error column'),
+      absolute_sigma: z.boolean().optional().describe('With weighted: errors from σ alone instead of scaled by √(reduced χ²)'),
+      show_errors: z.boolean().optional().describe('Legend equation with uncertainties, e.g. y = (23.17 ± 0.15)x + (0.04 ± 0.03)'),
+      label: z.string().max(300).optional().describe('Custom legend text for the fit line (replaces the equation)'),
     })
     .describe('Curve fit drawn over the series');
   const seriesSpec = z.object({
@@ -94,7 +102,7 @@ export function createMcpServer(store: Store): McpServer {
     y_error: z.string().nullable().optional().describe('Column with ± error (SD, SEM …) drawn as error bars'),
     x_error: z.string().nullable().optional().describe('Column with horizontal ± error'),
     label: z.string().optional().describe('Legend label (default: the y column name)'),
-    color: z.string().regex(/^#[0-9a-fA-F]{6}$/).nullable().optional().describe('Colour as #RRGGBB; omit to use the palette'),
+    color: z.string().regex(/^#[0-9a-fA-F]{6}$/, 'Use a colour like #D55E00 (#RRGGBB)').nullable().optional().describe('Colour as #RRGGBB; omit to use the palette'),
     marker: z.enum(MARKERS).optional(),
     marker_size: z.number().min(0.5).max(30).optional().describe('Marker size in points (default 4)'),
     line_width: z.number().min(0.1).max(10).optional().describe('Line width in points (default 1)'),
@@ -134,13 +142,7 @@ export function createMcpServer(store: Store): McpServer {
   type Style = { [K in keyof typeof style]?: any };
   const stylePatch = (s: Style) => {
     const patch: Record<string, unknown> = {};
-    if (s.name !== undefined) patch.name = s.name;
     if (s.title !== undefined) patch.title = s.title;
-    if (s.preset) {
-      const pr = SIZE_PRESETS.find((x) => x.id === s.preset)!;
-      patch.width = pr.width;
-      patch.height = pr.height;
-    }
     if (s.width_mm !== undefined) patch.width = s.width_mm;
     if (s.height_mm !== undefined) patch.height = s.height_mm;
     if (s.font_family !== undefined) patch.fontFamily = s.font_family;
@@ -179,11 +181,24 @@ export function createMcpServer(store: Store): McpServer {
     if (s.fit !== undefined) out.fit = s.fit ? fitFromSpec(s.fit) : null;
     return out;
   };
-  const figureResult = (p: Project, ref: string) => {
+  /** Style edits, size preset (with matching type scale) and a unique name. */
+  const restyle = (p: Project, f: Figure, a: Style): Figure => {
+    let nf = patchFigure(f, stylePatch(a));
+    if (a.preset) nf = applyPreset(nf, SIZE_PRESETS.find((x) => x.id === a.preset)!);
+    if (a.name !== undefined && a.name !== f.name) nf = { ...nf, name: uniqueName(p.figures.filter((x) => x.id !== f.id).map((x) => x.name), a.name) };
+    // Explicit sizes win over the preset
+    if (a.width_mm !== undefined) nf.width = a.width_mm;
+    if (a.height_mm !== undefined) nf.height = a.height_mm;
+    if (a.font_size !== undefined) nf.fontSize = a.font_size;
+    return nf;
+  };
+  const figureResult = (p: Project, ref: string, requestedName?: string) => {
     const f = findFigure(p, ref);
     const scene = renderFigure(p, f);
+    const colName = (s: Figure['series'][number]) => p.sheets.find((x) => x.id === s.sheetId)?.columns.find((c) => c.id === s.y)?.name ?? '';
     return {
-      figure: { id: f.id, name: f.name, size_mm: [f.width, f.height], series: f.series.map((s) => ({ id: s.id, kind: s.kind, label: s.label })) },
+      figure: { id: f.id, name: f.name, size_mm: [f.width, f.height], series: f.series.map((s) => ({ id: s.id, kind: s.kind, label: s.label || colName(s) })) },
+      ...(requestedName && requestedName !== f.name ? { note: `A figure named "${requestedName}" already exists, so this one is "${f.name}".` } : {}),
       fits: scene.fits.map((x) => fitSummary(x.result, x.label)),
       warnings: scene.warnings.map((w) => w.en),
       next: 'Call render_figure to look at it, or export_figure to save it.',
@@ -322,9 +337,9 @@ export function createMcpServer(store: Store): McpServer {
         } else if (a.kind) {
           fig = quickFigure(p, sheet, a.kind, (a.columns ?? []).map((c) => findColumn(sheet, c).id), a.name ? uniqueName(p.figures.map((f) => f.name), a.name) : undefined);
         } else throw new UserError('Give series, or kind (and optionally columns) for a quick plot.');
-        fig = patchFigure(fig, stylePatch(a));
+        fig = restyle(p, fig, { ...a, name: undefined });
         const next = { ...p, figures: [...p.figures, fig] };
-        return { project: next, result: figureResult(next, fig.id) };
+        return { project: next, result: figureResult(next, fig.id, a.name) };
       }),
     ),
   );
@@ -339,9 +354,9 @@ export function createMcpServer(store: Store): McpServer {
     wrap((a: { project_id: string; figure: string } & Style) =>
       edit(a.project_id, (p) => {
         const f = findFigure(p, a.figure);
-        const nf = patchFigure(f, stylePatch(a));
+        const nf = restyle(p, f, a);
         const next = { ...p, figures: p.figures.map((x) => (x.id === f.id ? nf : x)) };
-        return { project: next, result: figureResult(next, f.id) };
+        return { project: next, result: figureResult(next, f.id, a.name) };
       }),
     ),
   );
@@ -367,7 +382,10 @@ export function createMcpServer(store: Store): McpServer {
     const f = findFigure(p, figure);
     const i = /^\d+$/.test(ref) ? Number(ref) - 1 : f.series.findIndex((s) => s.id === ref || s.label === ref);
     const byCol = i >= 0 ? i : f.series.findIndex((s) => p.sheets.find((sh) => sh.id === s.sheetId)?.columns.find((c) => c.id === s.y)?.name === ref);
-    if (byCol < 0 || !f.series[byCol]) throw new UserError(`No series "${ref}" in figure "${f.name}". Use a 1-based index, an id, a label or the y column name.`);
+    if (byCol < 0 || !f.series[byCol]) {
+      const list = f.series.map((s, i) => `${i + 1}: ${s.label || p.sheets.find((x) => x.id === s.sheetId)?.columns.find((c) => c.id === s.y)?.name} (${s.id})`).join('; ');
+      throw new UserError(`No series "${ref}" in figure "${f.name}". Series: ${list || '(none)'}. Use a 1-based index, an id, a label or the y column name.`);
+    }
     return { f, s: f.series[byCol] };
   };
 
@@ -424,7 +442,57 @@ export function createMcpServer(store: Store): McpServer {
   server.registerTool(
     'get_figure',
     { title: 'Get figure settings', description: 'All settings of a figure, including series and the columns they use.', inputSchema: { project_id: pid, figure: figRef }, annotations: { readOnlyHint: true } },
-    wrap(({ project_id, figure }: { project_id: string; figure: string }) => describeFigure(store.read(project_id), figure)),
+    wrap(({ project_id, figure }: { project_id: string; figure: string }) => figureSpec(store.read(project_id), figure)),
+  );
+
+  server.registerTool(
+    'copy_style',
+    {
+      title: 'Copy style',
+      description: 'Make other figures look like one figure: size, fonts, axis width, palette, frame, ticks, legend position and grid. Data, labels and limits stay.',
+      inputSchema: { project_id: pid, from_figure: figRef, to_figures: z.array(z.string()).optional().describe('Figure names or ids; omit for all other figures') },
+    },
+    wrap(({ project_id, from_figure, to_figures }: { project_id: string; from_figure: string; to_figures?: string[] }) =>
+      edit(project_id, (p) => {
+        const src = findFigure(p, from_figure);
+        const targets = new Set((to_figures ?? p.figures.filter((f) => f.id !== src.id).map((f) => f.id)).map((r) => findFigure(p, r).id));
+        targets.delete(src.id);
+        const next = { ...p, figures: p.figures.map((f) => (targets.has(f.id) ? withStyle(f, src) : f)) };
+        return { project: next, result: { updated: [...targets].map((id) => next.figures.find((f) => f.id === id)!.name) } };
+      }),
+    ),
+  );
+
+  server.registerTool(
+    'delete_sheet',
+    {
+      title: 'Delete sheet',
+      description: 'Delete a sheet. Series that use it are removed from their figures. The user can undo this in the app only while it is open; ask before deleting data the user made.',
+      inputSchema: { project_id: pid, sheet: sheetRef },
+      annotations: { destructiveHint: true },
+    },
+    wrap(({ project_id, sheet }: { project_id: string; sheet: string }) =>
+      edit(project_id, (p) => {
+        const s = findSheet(p, sheet);
+        const affected = p.figures.filter((f) => f.series.some((x) => x.sheetId === s.id)).map((f) => f.name);
+        return { project: removeSheet(p, s.id), result: { deleted: s.name, series_removed_from: affected } };
+      }),
+    ),
+  );
+
+  server.registerTool(
+    'delete_project',
+    {
+      title: 'Delete project',
+      description: 'Move a project to the trash folder inside the data folder (it can be restored from there by the user). Ask the user before deleting projects you did not create.',
+      inputSchema: { project_id: pid },
+      annotations: { destructiveHint: true },
+    },
+    wrap(({ project_id }: { project_id: string }) => {
+      const name = store.read(project_id).name;
+      store.remove(project_id);
+      return { deleted: name, moved_to: join(store.root, '.trash') };
+    }),
   );
 
   server.registerTool(
@@ -432,7 +500,7 @@ export function createMcpServer(store: Store): McpServer {
     {
       title: 'Fit curve',
       description:
-        'Least-squares fit of y against x: linear, polynomial (degree 2–6), exponential, power, logarithmic or Gaussian. Returns parameters with standard errors, R², adjusted R² and residual SD. Accuracy is verified against NIST StRD reference datasets. To draw the fit, use update_series with fit.',
+        'Least-squares fit of y against x: linear, polynomial (degree 2–6), exponential, exponential + offset, power, logarithmic or Gaussian. Returns parameters with standard errors and covariance, derived values (FWHM and area for Gaussian, time constant for exponentials), R², reduced χ², how many points were used, and warnings. Accuracy is verified against NIST StRD reference datasets. To draw the fit on a figure, use update_series with fit.',
       inputSchema: {
         project_id: pid,
         sheet: sheetRef,
@@ -441,12 +509,13 @@ export function createMcpServer(store: Store): McpServer {
         model: z.enum(FIT_MODELS),
         degree: z.number().int().min(2).max(6).optional(),
         y_error: z.string().optional().describe('Column of σ for a weighted fit (weights 1/σ²)'),
+        absolute_sigma: z.boolean().optional().describe('With y_error: treat σ as absolute errors. Default false: standard errors are scaled by √(reduced χ²), as most fitting programs do.'),
         x_min: z.number().optional(),
         x_max: z.number().optional(),
       },
       annotations: { readOnlyHint: true },
     },
-    wrap(({ project_id, sheet, x, y, model, degree, y_error, x_min, x_max }: { project_id: string; sheet: string; x: string; y: string; model: any; degree?: number; y_error?: string; x_min?: number; x_max?: number }) => {
+    wrap(({ project_id, sheet, x, y, model, degree, y_error, absolute_sigma, x_min, x_max }: { project_id: string; sheet: string; x: string; y: string; model: any; degree?: number; y_error?: string; absolute_sigma?: boolean; x_min?: number; x_max?: number }) => {
       const s = findSheet(store.read(project_id), sheet);
       const cx = findColumn(s, x);
       const cy = findColumn(s, y);
@@ -463,7 +532,7 @@ export function createMcpServer(store: Store): McpServer {
         ys.push(b);
         es.push(ce ? num(ce.values[i]) : null);
       }
-      return fitSummary(fitModel(model, xs, ys, degree ?? 2, ce ? es : undefined), `${cy.name} vs ${cx.name}`);
+      return fitSummary(fitModel(model, xs, ys, degree ?? 2, ce ? es : undefined, !!absolute_sigma), `${cy.name} vs ${cx.name}`);
     }),
   );
 
@@ -472,19 +541,26 @@ export function createMcpServer(store: Store): McpServer {
     {
       title: 'Look at figure',
       description: 'Render a figure as a PNG image so you can check it visually, with any warnings (e.g. points hidden on a log axis).',
-      inputSchema: { project_id: pid, figure: figRef, dpi: z.number().min(50).max(300).optional().describe('Default 150') },
+      inputSchema: {
+        project_id: pid,
+        figure: figRef.optional(),
+        figures: z.array(z.string()).max(8).optional().describe('Several figures at once (names or ids)'),
+        dpi: z.number().min(50).max(300).optional().describe('Default 150'),
+      },
       annotations: { readOnlyHint: true },
     },
-    wrap(({ project_id, figure, dpi }: { project_id: string; figure: string; dpi?: number }) => {
+    wrap(({ project_id, figure, figures, dpi }: { project_id: string; figure?: string; figures?: string[]; dpi?: number }) => {
       const p = store.read(project_id);
-      const r = exportFigure(p, figure, 'png', { dpi: dpi ?? 150 });
-      const f = findFigure(p, figure);
-      return {
-        content: [
-          { type: 'image' as const, data: (r.data as Buffer).toString('base64'), mimeType: 'image/png' },
-          { type: 'text' as const, text: JSON.stringify({ figure: f.name, size_mm: [f.width, f.height], warnings: r.warnings.map((w) => w.en) }) },
-        ],
-      };
+      const refs = figures?.length ? figures : figure ? [figure] : [];
+      if (!refs.length) throw new UserError('Give figure (or figures).');
+      const content: any[] = [];
+      for (const ref of refs) {
+        const f = findFigure(p, ref);
+        const r = exportFigure(p, f.id, 'png', { dpi: dpi ?? 150 });
+        content.push({ type: 'image' as const, data: (r.data as Buffer).toString('base64'), mimeType: 'image/png' });
+        content.push({ type: 'text' as const, text: JSON.stringify({ figure: f.name, size_mm: [f.width, f.height], warnings: r.warnings.map((w) => w.en) }) });
+      }
+      return { content };
     }),
   );
 
@@ -498,25 +574,36 @@ export function createMcpServer(store: Store): McpServer {
         figure: figRef,
         path: z.string().describe('Output file, e.g. /Users/me/paper/fig1.pdf. The extension picks the format unless format is given.'),
         format: z.enum(['pdf', 'svg', 'png']).optional(),
+        formats: z.array(z.enum(['pdf', 'svg', 'png'])).max(3).optional().describe('Save several formats at once; path is then used without its extension'),
         dpi: z.number().min(72).max(1200).optional().describe('PNG resolution (default 300)'),
         overwrite: z.boolean().optional(),
       },
     },
-    wrap(({ project_id, figure, path, format, dpi, overwrite }: { project_id: string; figure: string; path: string; format?: ExportFormat; dpi?: number; overwrite?: boolean }) => {
+    wrap(({ project_id, figure, path, format, formats, dpi, overwrite }: { project_id: string; figure: string; path: string; format?: ExportFormat; formats?: ExportFormat[]; dpi?: number; overwrite?: boolean }) => {
       const p = store.read(project_id);
-      let out = isAbsolute(path) ? resolve(path) : resolve(exportRoot(), path);
-      const ext = extname(out).slice(1).toLowerCase();
-      const fmt = (format ?? (['pdf', 'svg', 'png'].includes(ext) ? ext : 'pdf')) as ExportFormat;
-      if (ext !== fmt) out = `${out}.${fmt}`;
-      if (existsSync(out) && !overwrite) throw new UserError(`File exists: ${out}. Set overwrite=true to replace it.`);
-      const r = exportFigure(p, figure, fmt, { dpi });
-      try {
-        mkdirSync(dirname(out), { recursive: true });
-        writeFileSync(out, r.data);
-      } catch (e: any) {
-        throw new UserError(`Cannot write ${out} (${e?.code ?? e?.message}).`);
+      const full = isAbsolute(path) ? resolve(path) : resolve(exportRoot(), path);
+      const ext = extname(full).slice(1).toLowerCase();
+      const known = ['pdf', 'svg', 'png'];
+      if (ext && !known.includes(ext) && /^[a-z0-9]{2,4}$/.test(ext)) throw new UserError(`".${ext}" is not supported. Use .pdf, .svg or .png.`);
+      const list = formats?.length ? formats : [(format ?? (known.includes(ext) ? ext : 'pdf')) as ExportFormat];
+      if (!formats?.length && format && known.includes(ext) && ext !== format) throw new UserError(`The path ends in .${ext} but format is ${format}. Make them match.`);
+      const stem = known.includes(ext) ? full.slice(0, -ext.length - 1) : full;
+      const saved: { path: string; format: string; bytes: number }[] = [];
+      let warnings: string[] = [];
+      for (const fmt of list) {
+        const out = `${stem}.${fmt}`;
+        if (existsSync(out) && !overwrite) throw new UserError(`File exists: ${out}. Set overwrite=true to replace it.`);
+        const r = exportFigure(p, figure, fmt, { dpi });
+        warnings = r.warnings.map((w) => w.en);
+        try {
+          mkdirSync(dirname(out), { recursive: true });
+          writeFileSync(out, r.data);
+        } catch (e: any) {
+          throw new UserError(`Cannot write ${out} (${e?.code ?? e?.message}).`);
+        }
+        saved.push({ path: out, format: fmt, bytes: statSync(out).size });
       }
-      return { saved: out, format: fmt, bytes: statSync(out).size, warnings: r.warnings.map((w) => w.en) };
+      return { saved, warnings };
     }),
   );
 
@@ -532,11 +619,21 @@ function fitSummary(r: import('../core/fit.ts').FitResult, label: string) {
     equation: r.equation.replace(/\^\{?(−?[\d.]+)\}?/g, '^$1'),
     parameters: Object.fromEntries(r.names.map((n, i) => [n, { value: sig(r.params[i]), std_error: sig(r.stderr[i]) }])),
     derived: Object.fromEntries(r.derived.map((d) => [d.name, { value: sig(d.value), std_error: sig(d.stderr) }])),
+    equation_with_errors: r.equationWithErrors.replace(/\^\{?(−?[\d.]+)\}?/g, '^$1'),
     r_squared: sig(r.r2),
     adj_r_squared: sig(r.adjR2),
-    residual_sd: sig(r.sigma),
+    ...(r.weighted ? { sqrt_reduced_chi_square: sig(Math.sqrt(r.chi2red)) } : { residual_sd: sig(r.sigma) }),
     reduced_chi_square: sig(r.chi2red),
-    weighted: r.weighted,
+    error_mode: r.errorMode,
+    error_mode_note:
+      r.errorMode === 'scaled'
+        ? 'Weighted by 1/σ²; standard errors scaled by √(reduced χ²). Use absolute_sigma for errors from σ alone.'
+        : r.errorMode === 'absolute'
+          ? 'Weighted by 1/σ²; standard errors from σ alone (not scaled).'
+          : 'Unweighted least squares; standard errors from the residual scatter.',
+    correlation: r.cov.map((row, i) => row.map((v, j) => Number((v / Math.sqrt(r.cov[i][i] * r.cov[j][j])).toFixed(4)))),
+    points_used: r.n,
+    warnings: r.warnings.map((w) => w.en),
     n: r.n,
     dof: r.dof,
   };

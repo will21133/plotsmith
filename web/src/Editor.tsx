@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, Download, FileUp, MoreHorizontal, Plus, Redo2, Sparkles, Table2, Undo2, ChartScatter } from 'lucide-react';
 import { newId, SERIES_KINDS, type Figure, type Project, type SeriesKind, type Sheet } from '../../core/model.ts';
-import { quickFigure, removeColumn, removeSheet, uniqueName } from '../../core/ops.ts';
+import { quickFigure, removeColumn, removeSheet, uniqueName, withStyle } from '../../core/ops.ts';
 import { sheetFromTable } from '../../core/table.ts';
 import type { Region } from '../../core/scene.ts';
 import { api, ApiError } from './api.ts';
@@ -210,7 +210,6 @@ export function Editor({ id, onBack }: { id: string; onBack: () => void }) {
     const s = sheetFromTable(uniqueName(project.sheets.map((x) => x.name), name), table);
     update((p) => ({ ...p, sheets: [...p.sheets, s] }));
     setSel({ kind: 'sheet', id: s.id });
-    setCols((c) => ({ ...c, [s.id]: s.columns.map((x) => x.id) }));
   };
 
   const newSheet = () => {
@@ -252,8 +251,14 @@ export function Editor({ id, onBack }: { id: string; onBack: () => void }) {
 
   const pick = (r: Region | null) => {
     if (!r) return;
-    const target = r.kind === 'x' ? 'sec-x' : r.kind === 'y' ? 'sec-y' : r.kind === 'series' ? 'sec-series' : r.kind === 'legend' || r.kind === 'title' ? 'sec-layout' : null;
-    if (target) document.getElementById(target)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const target = r.kind === 'x' ? 'sec-x' : r.kind === 'y' ? 'sec-y' : r.kind === 'series' ? (r.id ? `card-${r.id}` : 'sec-series') : r.kind === 'legend' || r.kind === 'title' ? 'sec-layout' : null;
+    const el = target ? document.getElementById(target) : null;
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      el.classList.remove('flash');
+      void el.offsetWidth;
+      el.classList.add('flash');
+    }
   };
 
   // ---------- Keyboard and menu commands ----------
@@ -494,25 +499,6 @@ export function Editor({ id, onBack }: { id: string; onBack: () => void }) {
   );
 }
 
-/** Copy the look of one figure (size, fonts, frame, ticks, palette, legend, grid) onto another, keeping its data, labels and limits. */
-function withStyle(target: Figure, src: Figure): Figure {
-  return {
-    ...target,
-    width: src.width,
-    height: src.height,
-    fontFamily: src.fontFamily,
-    fontSize: src.fontSize,
-    axisWidth: src.axisWidth,
-    palette: src.palette,
-    frame: src.frame,
-    ticks: src.ticks,
-    mirrorTicks: src.mirrorTicks,
-    legend: src.legend,
-    x: { ...target.x, grid: src.x.grid, minorTicks: src.x.minorTicks },
-    y: { ...target.y, grid: src.y.grid, minorTicks: src.y.minorTicks },
-  };
-}
-
 function SideItem({
   icon,
   name,
@@ -530,7 +516,19 @@ function SideItem({
 }) {
   const [editing, setEditing] = useState(false);
   return (
-    <div className={`side-item${active ? ' active' : ''}`} onClick={onClick} onDoubleClick={() => setEditing(true)}>
+    <div
+      className={`side-item${active ? ' active' : ''}`}
+      role="button"
+      tabIndex={0}
+      aria-current={active || undefined}
+      onClick={onClick}
+      onDoubleClick={() => setEditing(true)}
+      onKeyDown={(e) => {
+        if (editing || e.target !== e.currentTarget) return;
+        if (e.key === 'Enter' || e.key === ' ') (e.preventDefault(), onClick());
+        if (e.key === 'F2') (e.preventDefault(), setEditing(true));
+      }}
+    >
       {icon}
       {editing ? (
         <input

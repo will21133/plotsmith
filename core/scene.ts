@@ -15,6 +15,8 @@ export interface PathPrim {
   cap?: 'butt' | 'round' | 'square';
   join?: 'miter' | 'round';
   clip?: boolean;
+  /** Layer name in SVG output */
+  group?: string;
 }
 
 export interface CirclePrim {
@@ -26,17 +28,24 @@ export interface CirclePrim {
   fill: string | null;
   width: number;
   clip?: boolean;
+  group?: string;
 }
 
 export interface TextPrim {
   t: 'text';
+  /** Anchor point on the baseline */
   x: number;
   y: number;
+  /** Which part of the text sits at x. Runs flow one after another from there. */
+  anchor: 'start' | 'middle' | 'end';
+  /** Estimated width (font metrics), for layout and hit-testing */
+  width: number;
   /** Rotation in degrees around (x, y); −90 for a vertical axis label */
   rot: number;
   runs: PlacedRun[];
   color: string;
   family: FontFamily;
+  group?: string;
 }
 
 export type Prim = PathPrim | CirclePrim | TextPrim;
