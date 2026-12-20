@@ -1,7 +1,7 @@
 // A small example project that shows each kind of figure.
 import { emptyProject, newId, type Figure, type Project, type Series } from './model.ts';
 import { sheetFromColumns } from './table.ts';
-import { figureSchema, seriesSchema } from './model.ts';
+import { figureSchema, fitSchema, seriesSchema } from './model.ts';
 
 /** Deterministic pseudo-random numbers so the example is the same every time. */
 function rng(seed: number) {
@@ -45,7 +45,7 @@ export function exampleProject(lang: 'en' | 'zh' = 'en'): Project {
     figure({
       name: zh ? '标准曲线' : 'Calibration curve',
       legend: 'top-left',
-      series: [series({ kind: 'scatter', sheetId: cal.id, x: cX, y: cY, yErr: cE, label: zh ? '测量值' : 'Measured', fit: { model: 'linear', degree: 2, showEquation: true } })],
+      series: [series({ kind: 'scatter', sheetId: cal.id, x: cX, y: cY, yErr: cE, label: zh ? '测量值' : 'Measured', fit: fitSchema.parse({ model: 'linear', degree: 2 }) })],
     }),
   );
 
@@ -63,7 +63,7 @@ export function exampleProject(lang: 'en' | 'zh' = 'en'): Project {
   p.figures.push(
     figure({
       name: zh ? '冷却曲线' : 'Cooling curves',
-      y: { label: zh ? '温度 (°C)' : 'Temperature (°C)', scale: 'linear', min: null, max: null, grid: false, minorTicks: true },
+      y: { label: zh ? '温度 (°C)' : 'Temperature (°C)', scale: 'linear', min: null, max: null, grid: false, minorTicks: true, step: null },
       series: [
         series({ kind: 'linesymbol', sheetId: cool.id, x: tX, y: tA, marker: 'circle' }),
         series({ kind: 'linesymbol', sheetId: cool.id, x: tX, y: tB, marker: 'square', filled: false }),
@@ -86,7 +86,7 @@ export function exampleProject(lang: 'en' | 'zh' = 'en'): Project {
     figure({
       name: zh ? '抗拉强度' : 'Tensile strength',
       legend: 'top-left',
-      y: { label: zh ? '抗拉强度 (MPa)' : 'Tensile strength (MPa)', scale: 'linear', min: null, max: null, grid: false, minorTicks: true },
+      y: { label: zh ? '抗拉强度 (MPa)' : 'Tensile strength (MPa)', scale: 'linear', min: null, max: null, grid: false, minorTicks: true, step: null },
       series: [
         series({ kind: 'bar', sheetId: bar.id, x: bM, y: b20, yErr: s20, label: '20 °C' }),
         series({ kind: 'bar', sheetId: bar.id, x: bM, y: b200, yErr: s200, label: '200 °C' }),
@@ -110,7 +110,7 @@ export function exampleProject(lang: 'en' | 'zh' = 'en'): Project {
     }),
     figure({
       name: zh ? '仪器比较' : 'Instrument comparison',
-      y: { label: zh ? '长度 (mm)' : 'Length (mm)', scale: 'linear', min: null, max: null, grid: false, minorTicks: true },
+      y: { label: zh ? '长度 (mm)' : 'Length (mm)', scale: 'linear', min: null, max: null, grid: false, minorTicks: true, step: null },
       series: [series({ kind: 'box', sheetId: meas.id, y: mC }), series({ kind: 'box', sheetId: meas.id, y: mM })],
     }),
   );

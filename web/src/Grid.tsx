@@ -4,6 +4,7 @@ import { Plus } from 'lucide-react';
 import { isTextColumn, newId, rowCount, type Cell, type Sheet } from '../../core/model.ts';
 import { columnLetter, splitDelimited } from '../../core/table.ts';
 import { t } from './i18n.ts';
+import { createPortal } from 'react-dom';
 
 const ROW_H = 24;
 const COL_W = 118;
@@ -16,8 +17,10 @@ interface Pos {
 }
 
 function parseCell(s: string): Cell {
-  const v = s.trim();
+  let v = s.trim();
   if (v === '') return null;
+  // Decimal comma ("1,5"); "1,500" stays text because it may be a thousands separator
+  if (/^[+\-−]?\d+,(\d{1,2}|\d{4,})$/.test(v)) v = v.replace(',', '.');
   const n = Number(v.replace('−', '-'));
   if (/^[+\-−]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(v) && Number.isFinite(n)) return n;
   return v;
@@ -61,6 +64,9 @@ export function Grid({
   const [focus, setFocus] = useState<Pos>({ r: 0, c: 0 });
   const [edit, setEdit] = useState<{ r: number; c: number; value: string } | null>(null);
   const [renaming, setRenaming] = useState<number | null>(null);
+  const [rowMenu, setRowMenu] = useState<{ x: number; y: number; r0: number; r1: number } | null>(null);
+  /** Column where a run of Tab presses started: Enter returns there on the next row, as in Excel. */
+  const tabStart = useRef<number | null>(null);
   const dragging = useRef(false);
   /** One input follows the active cell. It is invisible until typing starts, so IME and
    *  dictation work the same as plain keys, and it becomes the cell editor in place. */
@@ -138,9 +144,12 @@ export function Grid({
       if (e.nativeEvent.isComposing) return;
       if (e.key === 'Enter') {
         e.preventDefault();
-        commitEdit({ r: ed.r + (e.shiftKey ? -1 : 1), c: ed.c });
+        const back = tabStart.current;
+        tabStart.current = null;
+        commitEdit({ r: ed.r + (e.shiftKey ? -1 : 1), c: back ?? ed.c });
       } else if (e.key === 'Tab') {
         e.preventDefault();
+        if (tabStart.current === null) tabStart.current = ed.c;
         commitEdit({ r: ed.r, c: ed.c + (e.shiftKey ? -1 : 1) });
       } else if (e.key === 'Escape') {
         editRef.current = null;
@@ -154,7 +163,12 @@ export function Grid({
     if (k === 'ArrowUp') return e.preventDefault(), move({ r: focus.r - 1, c: focus.c }, e.shiftKey);
     if (k === 'ArrowLeft') return e.preventDefault(), move({ r: focus.r, c: focus.c - 1 }, e.shiftKey);
     if (k === 'ArrowRight') return e.preventDefault(), move({ r: focus.r, c: focus.c + 1 }, e.shiftKey);
-    if (k === 'Tab') return e.preventDefault(), move({ r: focus.r, c: focus.c + (e.shiftKey ? -1 : 1) });
+    if (k === 'Tab') {
+      e.preventDefault();
+      if (tabStart.current === null) tabStart.current = focus.c;
+      return move({ r: focus.r, c: focus.c + (e.shiftKey ? -1 : 1) });
+    }
+    if (k.startsWith('Arrow')) tabStart.current = null;
     if (k === 'Enter' || k === 'F2') {
       e.preventDefault();
       if (nCols === 0) return;
@@ -192,7 +206,8 @@ export function Grid({
       clearSelection();
     };
     const onPaste = (e: ClipboardEvent) => {
-      if (edit || document.activeElement !== input.current) return;
+      const idle = !document.activeElement || document.activeElement === document.body;
+      if (edit || (document.activeElement !== input.current && !idle)) return;
       const text = e.clipboardData?.getData('text/plain') ?? '';
       if (!text) return;
       e.preventDefault();
@@ -235,6 +250,7 @@ export function Grid({
     return () => window.removeEventListener('mouseup', up);
   }, []);
 
+  const textCols = useMemo(() => sheet.columns.map((c) => isTextColumn(c)), [sheet.columns]);
   const first = Math.max(0, Math.floor(scroll.top / ROW_H) - 5);
   const last = Math.min(shownRows, first + Math.ceil(scroll.height / ROW_H) + 12);
   const colIds = sheet.columns.map((c) => c.id);
@@ -256,6 +272,13 @@ export function Grid({
     setAnchor({ r: 0, c: i });
     setFocus({ r: Math.max(0, nRows - 1), c: i });
     focusInput();
+  };
+
+  const deleteRows = (r0: number, r1: number) => {
+    onChange({ ...sheet, columns: sheet.columns.map((c) => ({ ...c, values: c.values.filter((_, i) => i < r0 || i > r1) })) });
+  };
+  const insertRow = (r: number) => {
+    onChange({ ...sheet, columns: sheet.columns.map((c) => (c.values.length > r ? { ...c, values: [...c.values.slice(0, r), null, ...c.values.slice(r)] } : c)) });
   };
 
   const addColumn = () => {
@@ -328,7 +351,24 @@ export function Grid({
           const r = first + k;
           return (
             <div key={r} className="grid-row" style={{ top: HEAD_H + r * ROW_H, height: ROW_H }}>
-              <div className={`grid-num${r >= sel.r0 && r <= sel.r1 ? ' hl' : ''}`} style={{ width: NUM_W }}>
+              <div
+                className={`grid-num${r >= sel.r0 && r <= sel.r1 ? ' hl' : ''}`}
+                style={{ width: NUM_W }}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  focusInput();
+                  // Click selects the row; Shift-click extends; right-click opens the row menu
+                  if (e.button === 2) return;
+                  const a = e.shiftKey ? anchor.r : r;
+                  setAnchor({ r: a, c: 0 });
+                  setFocus({ r, c: Math.max(0, nCols - 1) });
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  const inSel = r >= sel.r0 && r <= sel.r1 && sel.c0 === 0;
+                  setRowMenu({ x: e.clientX, y: e.clientY, r0: inSel ? sel.r0 : r, r1: inSel ? sel.r1 : r });
+                }}
+              >
                 {r + 1}
               </div>
               {sheet.columns.map((c, i) => {
@@ -336,10 +376,12 @@ export function Grid({
                 const inSel = r >= sel.r0 && r <= sel.r1 && i >= sel.c0 && i <= sel.c1;
                 const isFocus = focus.r === r && focus.c === i;
                 const editing = edit && edit.r === r && edit.c === i;
+                const bad = typeof v === 'string' && !textCols[i];
                 return (
                   <div
                     key={c.id}
-                    className={`grid-cell${typeof v === 'number' ? ' n' : ''}${inSel ? ' sel' : ''}${isFocus ? ' focus' : ''}`}
+                    className={`grid-cell${typeof v === 'number' ? ' n' : ''}${inSel ? ' sel' : ''}${isFocus ? ' focus' : ''}${bad ? ' bad' : ''}`}
+                    title={bad ? t('notNumber') : undefined}
                     style={{ left: NUM_W + i * COL_W, width: COL_W }}
                     onMouseDown={(e) => {
                       if (editing) return;
@@ -366,6 +408,18 @@ export function Grid({
             </div>
           );
         })}
+        {rowMenu &&
+          createPortal(
+            <span className="menu row-menu" style={{ left: Math.min(rowMenu.x, window.innerWidth - 200), top: Math.min(rowMenu.y, window.innerHeight - 90) }} onMouseLeave={() => setRowMenu(null)}>
+              <button type="button" className="menu-item" onClick={() => (insertRow(rowMenu.r0), setRowMenu(null))}>
+                {t('insertRow')}
+              </button>
+              <button type="button" className="menu-item danger" onClick={() => (deleteRows(rowMenu.r0, rowMenu.r1), setRowMenu(null))}>
+                {t('deleteRows')} {rowMenu.r0 + 1}{rowMenu.r1 > rowMenu.r0 ? `–${rowMenu.r1 + 1}` : ''}
+              </button>
+            </span>,
+            document.body,
+          )}
         {nCols > 0 && (
           <input
             ref={input}

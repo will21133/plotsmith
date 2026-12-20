@@ -49,15 +49,15 @@ export function formatTick(v: number, step: number, maxAbs: number): string {
   return v.toFixed(decimalsFor(step)).replace('-', MINUS);
 }
 
-export function linearTicks(min: number, max: number, target: number) {
-  const step = niceStep(max - min, target);
+export function linearTicks(min: number, max: number, target: number, fixedStep: number | null = null) {
+  const step = fixedStep && fixedStep > 0 && (max - min) / fixedStep <= 200 ? fixedStep : niceStep(max - min, target);
   const ticks: Tick[] = [];
   const minor: number[] = [];
   const maxAbs = Math.max(Math.abs(min), Math.abs(max));
   const first = Math.ceil(min / step - 1e-9);
   const last = Math.floor(max / step + 1e-9);
   for (let i = first; i <= last && ticks.length < 200; i++) {
-    const v = i * step;
+    const v = i * step || 0; // no −0
     ticks.push({ v, label: formatTick(v, step, maxAbs) });
   }
   const ms = step / 2;
@@ -115,6 +115,8 @@ export interface RangeRequest {
   includeZero: boolean;
   /** Approximate number of major ticks wanted */
   target: number;
+  /** Fixed major tick spacing (linear axes only) */
+  step?: number | null;
 }
 
 /** Choose axis bounds and ticks. Automatic bounds snap outward to a minor tick (linear) or a decade (log). */
@@ -168,15 +170,17 @@ export function makeScale(r: RangeRequest): AxisScale {
   if (r.min === null || r.max === null) {
     const span = max - min;
     const pad = r.pad ? span * 0.04 : 0;
-    const step = niceStep(span, r.target);
-    const ms = step / 2;
+    const fixed = r.step && r.step > 0 && span / r.step <= 200 ? r.step : null;
+    const step = fixed ?? niceStep(span, r.target);
+    // With a fixed step, automatic limits land on major ticks
+    const ms = fixed ? step : step / 2;
     const zeroLo = r.includeZero && lo === 0;
     const zeroHi = r.includeZero && hi === 0;
     if (r.min === null) min = zeroLo ? 0 : Math.floor((min - pad) / ms + 1e-9) * ms;
     if (r.max === null) max = zeroHi ? 0 : r.includeZero ? Math.ceil((max - pad * 0) / step - 1e-9) * step : Math.ceil((max + pad) / ms - 1e-9) * ms;
   }
   if (max <= min) max = min + 1;
-  const t = linearTicks(min, max, r.target);
+  const t = linearTicks(min, max, r.target, r.step ?? null);
   return { kind: 'linear', min, max, ticks: t.ticks, minor: t.minor, norm: (v) => (v - min) / (max - min) };
 }
 

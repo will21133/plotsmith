@@ -30,6 +30,13 @@ test('parseTable finds header, units and numbers', () => {
   assert.deepEqual(t.columns[2].values, ['A', 'B', 'A']);
 });
 
+test('a second row of units is read as units, not data', () => {
+  const t = parseTable('Rate\tStress\n(s^-1)\tMPa\n0.001\t120\n0.01\t150\n');
+  assert.deepEqual(t.columns.map((c) => [c.name, c.unit]), [['Rate', 's^-1'], ['Stress', 'MPa']]);
+  assert.deepEqual(t.columns[1].values, [120, 150]);
+  assert.equal(t.rows, 2);
+});
+
 test('parseTable without header names columns A, B, …', () => {
   const t = parseTable('1\t2\n3\t4\n');
   assert.equal(t.hasHeader, false);

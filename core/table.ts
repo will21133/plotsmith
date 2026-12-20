@@ -140,15 +140,23 @@ export function parseTable(text: string, opts: { delimiter?: string; header?: bo
   const hasHeader =
     opts.header ??
     (rows.length > 1 && first.some((f) => f.trim() !== '' && !isNum(f)) && rows[1].filter(isNum).length >= first.filter(isNum).length);
-  const body = hasHeader ? rows.slice(1) : rows;
+  // A second header row of units (as Origin and many instruments write): "s", "MPa", …
+  const unitRow =
+    hasHeader &&
+    rows.length > 2 &&
+    rows[1].some((f) => f.trim() !== '') &&
+    rows[1].every((f) => f.trim() === '' || (!isNum(f) && f.trim().length <= 24)) &&
+    rows[2].filter(isNum).length >= Math.max(1, rows[1].filter((f) => f.trim()).length / 2);
+  const body = hasHeader ? rows.slice(unitRow ? 2 : 1) : rows;
   if (body.length > MAX_ROWS) throw new UserError(`Too many rows (limit ${MAX_ROWS.toLocaleString('en')}).`, `行数太多（上限 ${MAX_ROWS} 行）。`);
   const columns = [];
   for (let c = 0; c < width; c++) {
     const head = hasHeader ? (first[c] ?? '') : '';
     const { name, unit } = splitUnit(head);
+    const unitCell = unitRow ? (rows[1][c] ?? '').trim().replace(/^[([](.*)[)\]]$/, '$1') : '';
     columns.push({
       name: name || columnLetter(c),
-      unit,
+      unit: unit || unitCell,
       values: body.map((r) => toCell(r[c] ?? '', decimalComma)),
     });
   }

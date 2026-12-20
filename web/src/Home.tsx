@@ -122,7 +122,7 @@ export function Home({ onOpen }: { onOpen: (id: string) => void }) {
                   <td className="row-actions" onClick={(e) => e.stopPropagation()}>
                     <Menu
                       trigger={(open) => (
-                        <button type="button" className="icon-btn" onClick={open} aria-label="More">
+                        <button type="button" className="icon-btn" onClick={open} aria-label={t('more')}>
                           <MoreHorizontal size={15} />
                         </button>
                       )}

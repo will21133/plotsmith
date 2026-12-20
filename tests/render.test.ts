@@ -6,7 +6,7 @@ import { exampleProject, figure, series } from '../core/examples.ts';
 import { renderFigure } from '../core/render.ts';
 import { sceneToSvg } from '../core/svg.ts';
 import { sheetFromColumns } from '../core/table.ts';
-import { emptyProject, type Project } from '../core/model.ts';
+import { emptyProject, fitSchema, type Project } from '../core/model.ts';
 import { sceneToPdf } from '../app/pdf.ts';
 import { exportFigure, setPngDpi } from '../app/export.ts';
 import { TrueTypeFont } from '../core/ttf.ts';
@@ -56,7 +56,7 @@ test('a very long legend entry shrinks and stays on the page', () => {
   const p = emptyProject();
   const s = sheetFromColumns('d', [{ name: 'x', values: [1, 2, 3, 4, 5, 6] }, { name: 'y', values: [1e-6, 3e-5, 2e-4, 1e-3, 4e-2, 0.2] }]);
   p.sheets.push(s);
-  p.figures.push(figure({ name: 'f', width: 60, height: 50, series: [series({ kind: 'scatter', sheetId: s.id, x: s.columns[0].id, y: s.columns[1].id, label: 'A long series label for testing', fit: { model: 'polynomial', degree: 5, showEquation: true } })] }));
+  p.figures.push(figure({ name: 'f', width: 60, height: 50, series: [series({ kind: 'scatter', sheetId: s.id, x: s.columns[0].id, y: s.columns[1].id, label: 'A long series label for testing', fit: fitSchema.parse({ model: 'polynomial', degree: 5 }) })] }));
   const sc = renderFigure(p, p.figures[0]);
   for (const it of sc.items) {
     if (it.t !== 'text') continue;
@@ -89,7 +89,7 @@ function sampleProject(): Project {
 test('log axes skip values ≤ 0 with a warning instead of failing', () => {
   const p = sampleProject();
   const s = p.sheets[0];
-  p.figures.push(figure({ name: 'log', y: { label: '', scale: 'log', min: null, max: null, grid: true, minorTicks: true }, x: { label: '', scale: 'log', min: null, max: null, grid: false, minorTicks: true }, series: [series({ kind: 'linesymbol', sheetId: s.id, x: s.columns[0].id, y: s.columns[1].id, yErr: s.columns[2].id })] }));
+  p.figures.push(figure({ name: 'log', y: { label: '', scale: 'log', min: null, max: null, grid: true, minorTicks: true, step: null }, x: { label: '', scale: 'log', min: null, max: null, grid: false, minorTicks: true, step: null }, series: [series({ kind: 'linesymbol', sheetId: s.id, x: s.columns[0].id, y: s.columns[1].id, yErr: s.columns[2].id })] }));
   const sc = renderFigure(p, p.figures[0]);
   assert.ok(sc.warnings.some((w) => /y ≤ 0/.test(w.en)));
   assert.ok(sc.warnings.some((w) => /x ≤ 0/.test(w.en)));
@@ -111,7 +111,7 @@ test('fits that cannot run become warnings, the figure still renders', () => {
   const p = emptyProject();
   const s = sheetFromColumns('d', [{ name: 'x', values: [1, 2] }, { name: 'y', values: [1, 2] }]);
   p.sheets.push(s);
-  p.figures.push(figure({ name: 'f', series: [series({ kind: 'scatter', sheetId: s.id, x: s.columns[0].id, y: s.columns[1].id, fit: { model: 'gaussian', degree: 2, showEquation: true } })] }));
+  p.figures.push(figure({ name: 'f', series: [series({ kind: 'scatter', sheetId: s.id, x: s.columns[0].id, y: s.columns[1].id, fit: fitSchema.parse({ model: 'gaussian', degree: 2 }) })] }));
   const sc = renderFigure(p, p.figures[0]);
   assert.equal(sc.fits.length, 0);
   assert.ok(sc.warnings.some((w) => /At least 5/.test(w.en)));

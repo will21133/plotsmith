@@ -176,10 +176,11 @@ const SWATCHES = ['#0072B2', '#D55E00', '#009E73', '#E69F00', '#56B4E9', '#CC79A
 export function ColorInput({ value, auto, onChange }: { value: string | null; auto: string; onChange: (v: string | null) => void }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLSpanElement>(null);
+  const pop = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     if (!open) return;
     const close = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+      if (ref.current && !ref.current.contains(e.target as Node) && !pop.current?.contains(e.target as Node)) setOpen(false);
     };
     window.addEventListener('mousedown', close);
     return () => window.removeEventListener('mousedown', close);
@@ -191,8 +192,9 @@ export function ColorInput({ value, auto, onChange }: { value: string | null; au
         <span className="swatch" style={{ background: shown }} />
         <span>{value ? value.toUpperCase() : t('auto')}</span>
       </button>
-      {open && (
-        <span className="color-pop">
+      {open &&
+        createPortal(
+        <span className="color-pop" ref={pop} style={{ position: 'fixed', ...(ref.current ? floatPos(ref.current.getBoundingClientRect(), 216, 150, 'right') : {}) }}>
           <button type="button" className={`chip auto${value === null ? ' on' : ''}`} onClick={() => (onChange(null), setOpen(false))}>
             {t('auto')}
           </button>
@@ -202,13 +204,14 @@ export function ColorInput({ value, auto, onChange }: { value: string | null; au
             ))}
           </span>
           <input type="color" value={shown} onChange={(e) => onChange(e.target.value.toUpperCase())} />
-        </span>
-      )}
+        </span>,
+          document.body,
+        )}
     </span>
   );
 }
 
-export function Modal({ title, onClose, children, footer, width = 520 }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; width?: number }) {
+export function Modal({ title, onClose, children, footer, width = 520, bodyClass = '' }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; width?: number; bodyClass?: string }) {
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -225,7 +228,7 @@ export function Modal({ title, onClose, children, footer, width = 520 }: { title
             <X size={16} />
           </button>
         </header>
-        <div className="modal-body">{children}</div>
+        <div className={`modal-body ${bodyClass}`}>{children}</div>
         {footer && <footer className="modal-foot">{footer}</footer>}
       </div>
     </div>,
@@ -307,44 +310,67 @@ export function Toasts() {
 
 // ---------- Menu ----------
 
-export function Menu({ trigger, items }: { trigger: (open: () => void) => ReactNode; items: { label: string; icon?: ReactNode; run: () => void; danger?: boolean }[] }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLSpanElement>(null);
+/** Position for a floating layer below an anchor, kept inside the window. */
+function floatPos(anchor: DOMRect, w: number, h: number, align: 'left' | 'right' = 'left') {
+  let x = align === 'left' ? anchor.left : anchor.right - w;
+  let y = anchor.bottom + 4;
+  x = Math.max(8, Math.min(x, window.innerWidth - w - 8));
+  if (y + h > window.innerHeight - 8) y = Math.max(8, anchor.top - h - 4);
+  return { left: x, top: y };
+}
+
+export function Menu({ trigger, items, align = 'left' }: { trigger: (open: () => void) => ReactNode; items: { label: string; icon?: ReactNode; run: () => void; danger?: boolean }[]; align?: 'left' | 'right' }) {
+  const [anchor, setAnchor] = useState<DOMRect | null>(null);
+  const wrap = useRef<HTMLSpanElement>(null);
+  const menu = useRef<HTMLSpanElement>(null);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   useEffect(() => {
-    if (!open) return;
+    if (!anchor) return;
     const close = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+      if (!wrap.current?.contains(e.target as Node) && !menu.current?.contains(e.target as Node)) setAnchor(null);
     };
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && setAnchor(null);
+    const away = () => setAnchor(null);
     window.addEventListener('mousedown', close);
     window.addEventListener('keydown', key);
+    window.addEventListener('resize', away);
     return () => {
       window.removeEventListener('mousedown', close);
       window.removeEventListener('keydown', key);
+      window.removeEventListener('resize', away);
     };
-  }, [open]);
+  }, [anchor]);
+  useEffect(() => {
+    if (anchor && menu.current) setPos(floatPos(anchor, menu.current.offsetWidth, menu.current.offsetHeight, align));
+  }, [anchor, align]);
   return (
-    <span className="menu-wrap" ref={ref}>
-      {trigger(() => setOpen(!open))}
-      {open && (
-        <span className="menu" role="menu">
-          {items.map((it, i) => (
-            <button
-              key={i}
-              type="button"
-              role="menuitem"
-              className={`menu-item${it.danger ? ' danger' : ''}`}
-              onClick={() => {
-                setOpen(false);
-                it.run();
-              }}
-            >
-              {it.icon}
-              <span>{it.label}</span>
-            </button>
-          ))}
-        </span>
-      )}
+    <span className="menu-wrap" ref={wrap}>
+      {trigger(() => {
+        if (anchor) return setAnchor(null);
+        setPos(null);
+        setAnchor((wrap.current?.firstElementChild ?? wrap.current)!.getBoundingClientRect());
+      })}
+      {anchor &&
+        createPortal(
+          <span className="menu" role="menu" ref={menu} style={{ position: 'fixed', left: pos?.left ?? -9999, top: pos?.top ?? -9999 }}>
+            {items.map((it, i) => (
+              <button
+                key={i}
+                type="button"
+                role="menuitem"
+                className={`menu-item${it.danger ? ' danger' : ''}`}
+                onClick={() => {
+                  setAnchor(null);
+                  it.run();
+                }}
+              >
+                {it.icon}
+                <span>{it.label}</span>
+              </button>
+            ))}
+          </span>,
+          document.body,
+        )}
     </span>
   );
 }

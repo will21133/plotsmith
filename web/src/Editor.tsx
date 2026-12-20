@@ -228,12 +228,20 @@ export function Editor({ id, onBack }: { id: string; onBack: () => void }) {
       return;
     }
     try {
-      const f = quickFigure(project, s, kind, cols[s.id] ?? []);
+      let f = quickFigure(project, s, kind, cols[s.id] ?? []);
+      // New figures take the look of the figure you were working on
+      const styleFrom = figure ?? project.figures[project.figures.length - 1];
+      if (styleFrom) f = withStyle(f, styleFrom);
       update((p) => ({ ...p, figures: [...p.figures, f] }));
       setSel({ kind: 'figure', id: f.id });
     } catch (e) {
       toast(errText(e), 'error');
     }
+  };
+
+  const applyStyleToAll = (f: Figure) => {
+    update((p) => ({ ...p, figures: p.figures.map((x) => (x.id === f.id ? x : withStyle(x, f))) }));
+    toast(t('styleApplied', { n: project!.figures.length - 1 }));
   };
 
   const duplicateFigure = (f: Figure) => {
@@ -303,6 +311,8 @@ export function Editor({ id, onBack }: { id: string; onBack: () => void }) {
     const onPaste = (e: ClipboardEvent) => {
       const target = e.target as HTMLElement;
       if (target.closest('input, textarea, .grid, .modal')) return;
+      // With a sheet open, the grid takes the paste at its selection
+      if (document.querySelector('.grid')) return;
       const text = e.clipboardData?.getData('text/plain') ?? '';
       if (text.includes('\n') && (text.includes('\t') || text.includes(','))) {
         e.preventDefault();
@@ -318,7 +328,13 @@ export function Editor({ id, onBack }: { id: string; onBack: () => void }) {
   const canRedo = ref.current.future.length > 0;
   const kindItems = useMemo(() => SERIES_KINDS.map((k) => ({ label: t(k), run: () => plot(k) })), [lang, project, sheet, figure, cols]);
 
-  if (!project) return <div className="loading" />;
+  if (!project)
+    return (
+      <div className="loading">
+        <span className="spinner" />
+        {t('loadingProject')}
+      </div>
+    );
 
   return (
     <div className="editor">
@@ -348,7 +364,7 @@ export function Editor({ id, onBack }: { id: string; onBack: () => void }) {
           )}
           items={kindItems}
         />
-        <button type="button" className="tb-btn" disabled={!figure} onClick={() => setDialog({ kind: 'export' })}>
+        <button type="button" className="tb-btn" disabled={!figure || figure.series.length === 0} onClick={() => setDialog({ kind: 'export' })}>
           <Download size={15} />
           {t('export')}
         </button>
@@ -414,6 +430,7 @@ export function Editor({ id, onBack }: { id: string; onBack: () => void }) {
               onRename={(v) => update((p) => ({ ...p, figures: p.figures.map((x) => (x.id === f.id ? { ...x, name: v } : x)) }))}
               actions={[
                 { label: t('duplicate'), run: () => duplicateFigure(f) },
+                { label: t('applyStyleAll'), run: () => applyStyleToAll(f) },
                 { label: t('delete'), danger: true, run: () => setDialog({ kind: 'confirm', title: t('deleteFigureQ', { name: f.name }), run: () => update((p) => ({ ...p, figures: p.figures.filter((x) => x.id !== f.id) })) }) },
               ]}
             />
@@ -453,8 +470,14 @@ export function Editor({ id, onBack }: { id: string; onBack: () => void }) {
               onRename={(v) => updateSheet(sheet.id, (s) => ({ ...s, name: v }))}
               onColumn={(cid, patch) => updateSheet(sheet.id, (s) => ({ ...s, columns: s.columns.map((c) => (c.id === cid ? { ...c, ...patch } : c)) }))}
               onDeleteColumn={(cid) => {
-                update((p) => removeColumn(p, sheet.id, cid));
-                setCols((c) => ({ ...c, [sheet.id]: (c[sheet.id] ?? []).filter((x) => x !== cid) }));
+                const del = () => {
+                  update((p) => removeColumn(p, sheet.id, cid));
+                  setCols((c) => ({ ...c, [sheet.id]: (c[sheet.id] ?? []).filter((x) => x !== cid) }));
+                };
+                const users = project.figures.filter((f) => f.series.some((x) => x.sheetId === sheet.id && [x.x, x.y, x.yErr, x.xErr].includes(cid))).length;
+                const name = sheet.columns.find((c) => c.id === cid)?.name ?? '';
+                if (users) setDialog({ kind: 'confirm', title: t('deleteColumnQ', { name }), body: t('deleteColumnBody', { n: users }), run: del });
+                else del();
               }}
               onPlot={(k) => plot(k, sheet)}
             />
@@ -469,6 +492,25 @@ export function Editor({ id, onBack }: { id: string; onBack: () => void }) {
       {dialog?.kind === 'confirm' && <Confirm title={dialog.title} body={dialog.body} danger onConfirm={dialog.run} onClose={() => setDialog(null)} />}
     </div>
   );
+}
+
+/** Copy the look of one figure (size, fonts, frame, ticks, palette, legend, grid) onto another, keeping its data, labels and limits. */
+function withStyle(target: Figure, src: Figure): Figure {
+  return {
+    ...target,
+    width: src.width,
+    height: src.height,
+    fontFamily: src.fontFamily,
+    fontSize: src.fontSize,
+    axisWidth: src.axisWidth,
+    palette: src.palette,
+    frame: src.frame,
+    ticks: src.ticks,
+    mirrorTicks: src.mirrorTicks,
+    legend: src.legend,
+    x: { ...target.x, grid: src.x.grid, minorTicks: src.x.minorTicks },
+    y: { ...target.y, grid: src.y.grid, minorTicks: src.y.minorTicks },
+  };
 }
 
 function SideItem({
@@ -494,6 +536,7 @@ function SideItem({
         <input
           className="side-rename"
           autoFocus
+          onFocus={(e) => e.target.select()}
           defaultValue={name}
           onClick={(e) => e.stopPropagation()}
           onBlur={(e) => {
@@ -514,7 +557,7 @@ function SideItem({
       <span className="side-actions" onClick={(e) => e.stopPropagation()}>
         <Menu
           trigger={(open) => (
-            <button type="button" className="icon-btn" onClick={open} aria-label="More">
+            <button type="button" className="icon-btn" onClick={open} aria-label={t('more')}>
               <MoreHorizontal size={14} />
             </button>
           )}

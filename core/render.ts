@@ -3,7 +3,7 @@ import { isTextColumn, num, type Column, type Figure, type Project, type Series,
 import { categoryScale, makeScale, type AxisScale } from './scale.ts';
 import { layoutText, textWidth, type FontFamily } from './text.ts';
 import { boxStats, histogram, type BoxStats } from './stats.ts';
-import { evalModel, fitModel, type FitResult } from './fit.ts';
+import { evalModel, fitModel, MODEL_INFO as MODEL_NAMES, type FitResult } from './fit.ts';
 import { MM, type PathCmd, type Prim, type Region, type Scene } from './scene.ts';
 import { columnHeader } from './table.ts';
 
@@ -36,6 +36,11 @@ export function paletteColors(p: Palette, n: number): string[] {
 }
 
 const INK = '#1A1A1A';
+
+/** Column names and data are literal text: a bare _ or ^ is not markup (x_{1} still is). */
+export function literal(s: string): string {
+  return s.replace(/\\/g, '\\\\').replace(/([_^])(?!\{)/g, '\\$1');
+}
 const GRID = '#E3E3E3';
 
 // ---------------- Series data ----------------
@@ -61,6 +66,7 @@ interface Resolved {
   hist?: { edges: number[]; counts: number[] };
   box?: BoxStats | null;
   fit?: FitResult;
+  fitRange?: [number, number];
   fitError?: { en: string; zh: string };
 }
 
@@ -79,7 +85,7 @@ function resolveSeries(p: Project, f: Figure, warn: (en: string, zh: string) => 
     const yCol = col(s.y);
     const yErr = col(s.yErr);
     const xErr = col(s.xErr);
-    const label = s.label || (yCol ? yCol.name : `Series ${i + 1}`);
+    const label = s.label || (yCol ? literal(yCol.name) : `Series ${i + 1}`);
     const r: Resolved = { s, color: s.color ?? colors[i], label, sheet, xCol, yCol, pts: [], cats: [] };
     if (!sheet || !yCol) {
       warn(`Series "${label}" has no data column.`, `数据系列“${label}”没有数据列。`);
@@ -153,7 +159,18 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
   for (const r of series) {
     if (!r.s.fit || r.s.kind === 'histogram' || r.s.kind === 'box') continue;
     try {
-      r.fit = fitModel(r.s.fit.model, r.pts.map((q) => q.x), r.pts.map((q) => q.y), r.s.fit.degree);
+      const fs0 = r.s.fit;
+      const sel = r.pts.filter((q) => (fs0.xmin === null || q.x >= fs0.xmin) && (fs0.xmax === null || q.x <= fs0.xmax));
+      const weighted = fs0.weighted && sel.some((q) => q.ye !== null);
+      if (fs0.weighted && !weighted) warn(`Fit for "${r.label}" is not weighted: the series has no Y-error column.`, `“${r.label}”的拟合没有加权：该系列没有 Y 误差列。`);
+      r.fit = fitModel(fs0.model, sel.map((q) => q.x), sel.map((q) => q.y), fs0.degree, weighted ? sel.map((q) => q.ye) : undefined);
+      const xsSel = sel.map((q) => q.x);
+      if (r.fit.n < sel.length) {
+        const why = fs0.model === 'power' || fs0.model === 'logarithmic' ? ' (x ≤ 0)' : weighted ? ' (no Y error)' : '';
+        const whyZh = fs0.model === 'power' || fs0.model === 'logarithmic' ? '（x ≤ 0）' : weighted ? '（没有 Y 误差）' : '';
+        warn(`Fit for “${r.label}” used ${r.fit.n} of ${sel.length} points${why}.`, `“${r.label}”的拟合只用了 ${sel.length} 个点中的 ${r.fit.n} 个${whyZh}。`);
+      }
+      r.fitRange = [Math.min(...xsSel), Math.max(...xsSel)];
       fits.push({ seriesId: r.s.id, label: r.label, result: r.fit });
     } catch (e: any) {
       r.fitError = { en: `Fit for "${r.label}": ${e?.message ?? e}`, zh: `“${r.label}”的拟合：${e?.zh ?? e?.message ?? e}` };
@@ -227,8 +244,11 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
       }
     }
   }
-  if (xLog && series.some((r) => r.pts.some((q) => q.x <= 0))) warn('Points with x ≤ 0 are not shown on a log axis.', '对数坐标上不显示 x ≤ 0 的点。');
-  if (yLog && series.some((r) => r.pts.some((q) => q.y <= 0))) warn('Points with y ≤ 0 are not shown on a log axis.', '对数坐标上不显示 y ≤ 0 的点。');
+  const names = (pred: (r: Resolved) => boolean) => series.filter(pred).map((r) => `“${r.label}”`).join(', ');
+  const negX = names((r) => r.pts.some((q) => q.x <= 0));
+  const negY = names((r) => r.s.kind !== 'histogram' && r.pts.some((q) => q.y <= 0));
+  if (xLog && negX) warn(`Points with x ≤ 0 in ${negX} are not shown on a log axis.`, `对数坐标上不显示 ${negX} 中 x ≤ 0 的点。`);
+  if (yLog && negY) warn(`Points with y ≤ 0 in ${negY} are not shown on a log axis.`, `对数坐标上不显示 ${negY} 中 y ≤ 0 的点。`);
   // Fit curves count towards the y range only where they stay near the data
   for (const r of series) {
     if (!r.fit || !r.pts.length) continue;
@@ -250,8 +270,8 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
 
   // ---- Labels ----
   const first = series.find((r) => r.s.kind !== 'box');
-  const autoX = categorical ? (first?.xCol && isTextColumn(first.xCol) ? first.xCol.name : '') : first?.s.kind === 'histogram' ? (first.yCol ? columnHeader(first.yCol) : '') : first?.xCol ? columnHeader(first.xCol) : '';
-  const autoY = first?.s.kind === 'histogram' ? (lang === 'zh' ? '计数' : 'Count') : series.length === 1 || new Set(series.map((r) => r.yCol?.name)).size === 1 ? (series[0]?.yCol ? columnHeader(series[0].yCol) : '') : '';
+  const autoX = literal(categorical ? (first?.xCol && isTextColumn(first.xCol) ? first.xCol.name : '') : first?.s.kind === 'histogram' ? (first.yCol ? columnHeader(first.yCol) : '') : first?.xCol ? columnHeader(first.xCol) : '');
+  const autoY = first?.s.kind === 'histogram' ? (lang === 'zh' ? '计数' : 'Count') : series.length === 1 || new Set(series.map((r) => r.yCol?.name)).size === 1 ? (series[0]?.yCol ? literal(columnHeader(series[0].yCol)) : '') : '';
   const xLabel = f.x.label || autoX;
   const yLabel = f.y.label || autoY;
 
@@ -262,7 +282,7 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
   const edge = fs * 0.5;
   const titleH = f.title ? fs * 1.15 * 1.5 : 0;
 
-  const legendEntries = buildLegend(series, f);
+  const legendEntries = buildLegend(series, f, lang);
   const showLegend = f.legend !== 'none' && legendEntries.length > 0 && (legendEntries.length > 1 || series.some((r) => r.s.label) || legendEntries.some((e) => e.fit));
   // Legend text shrinks (to 60 % at most) when a long label, such as a fit equation, would not fit
   const legendWidthAt = (size: number) => size * 2.2 + size * 0.5 + Math.max(0, ...legendEntries.map((e) => layoutText(e.label, size, fam).width));
@@ -278,21 +298,21 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
   const right = edge + (outside ? legendW + fs : fs * 0.6);
   const top = edge * 0.6 + titleH + fs * 0.4;
   let bottom = edge + (xLabel ? fs * 1.25 + pad : 0) + tickOut + pad + fs;
-  let xs: AxisScale = categorical ? categoryScale(categories) : makeScale({ dataMin: xmin, dataMax: xmax, min: f.x.min, max: f.x.max, log: xLog, pad: anyMarkers, includeZero: false, target: 5 });
-  let ys: AxisScale = makeScale({ dataMin: ymin, dataMax: ymax, min: f.y.min, max: f.y.max, log: yLog, pad: anyMarkers, includeZero: includeZero && !yLog, target: 5 });
+  let xs: AxisScale = categorical ? categoryScale(categories) : makeScale({ dataMin: xmin, dataMax: xmax, min: f.x.min, max: f.x.max, log: xLog, pad: anyMarkers, includeZero: false, target: 5, step: f.x.step });
+  let ys: AxisScale = makeScale({ dataMin: ymin, dataMax: ymax, min: f.y.min, max: f.y.max, log: yLog, pad: anyMarkers, includeZero: includeZero && !yLog, target: 5, step: f.y.step });
   let rotateCats = false;
   for (let pass = 0; pass < 3; pass++) {
     const plotW = Math.max(10, W - left - right);
     const plotH = Math.max(10, H - top - bottom);
     if (!categorical) {
       const labelW = Math.max(fs * 2, ...xs.ticks.map((t) => layoutText(t.label, fs, fam).width));
-      xs = makeScale({ dataMin: xmin, dataMax: xmax, min: f.x.min, max: f.x.max, log: xLog, pad: anyMarkers, includeZero: false, target: Math.max(2, Math.min(10, plotW / (labelW + fs * 2))) });
+      xs = makeScale({ dataMin: xmin, dataMax: xmax, min: f.x.min, max: f.x.max, log: xLog, pad: anyMarkers, includeZero: false, target: Math.max(2, Math.min(10, plotW / (labelW + fs * 2))), step: f.x.step });
     } else {
       const slot = plotW / Math.max(1, categories.length);
       const widest = Math.max(0, ...categories.map((c) => layoutText(c, fs, fam).width));
       rotateCats = widest > slot * 0.95;
     }
-    ys = makeScale({ dataMin: ymin, dataMax: ymax, min: f.y.min, max: f.y.max, log: yLog, pad: anyMarkers, includeZero: includeZero && !yLog, target: Math.max(2, Math.min(10, plotH / (fs * 3.2))) });
+    ys = makeScale({ dataMin: ymin, dataMax: ymax, min: f.y.min, max: f.y.max, log: yLog, pad: anyMarkers, includeZero: includeZero && !yLog, target: Math.max(2, Math.min(10, plotH / (fs * 3.2))), step: f.y.step });
     const yLabelW = Math.max(fs, ...ys.ticks.map((t) => layoutText(t.label, fs, fam).width));
     left = edge + (yLabel ? fs * 1.25 + pad : 0) + tickOut + pad + yLabelW;
     let catH = fs;
@@ -356,12 +376,13 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
         items.push(line([[cx - half, Y(b.median)], [cx + half, Y(b.median)]], c, lw * 1.5, false));
         items.push(line([[cx, yq3], [cx, Y(b.hi)]], c, lw, false), line([[cx, yq1], [cx, Y(b.lo)]], c, lw, false));
         items.push(line([[cx - half / 2, Y(b.hi)], [cx + half / 2, Y(b.hi)]], c, lw, false), line([[cx - half / 2, Y(b.lo)], [cx + half / 2, Y(b.lo)]], c, lw, false));
-        for (const o of b.outliers) if (okY(o)) items.push({ t: 'circle', cx, cy: Y(o), r: s.markerSize / 2.5, stroke: c, fill: null, width: Math.max(0.4, lw * 0.75), clip: true });
+        for (const o of b.outliers) if (okY(o)) items.push({ t: 'circle', cx, cy: Y(o), r: s.markerSize / 2.5, stroke: c, fill: null, width: Math.max(0.4, lw * 0.75), clip: false });
         regions.push({ kind: 'series', id: s.id, x: cx - half, y: Y(b.hi), w: 2 * half, h: Y(b.lo) - Y(b.hi) });
         break;
       }
       default: {
-        const visible = r.pts.filter((q) => okX(q.x) && okY(q.y));
+        const within = (v: number, sc: AxisScale) => v >= Math.min(sc.min, sc.max) - 1e-9 * Math.abs(sc.max - sc.min) && v <= Math.max(sc.min, sc.max) + 1e-9 * Math.abs(sc.max - sc.min);
+        const visible = r.pts.filter((q) => okX(q.x) && okY(q.y) && within(q.x, xs) && within(q.y, ys));
         // Error bars below lines and markers
         for (const q of visible) {
           if (q.ye !== null) items.push(...errorBar(X(q.x), q.y, Math.abs(q.ye), Y, okY, Math.max(1.5, s.markerSize * 0.5), c, Math.max(0.4, lw * 0.75), 'v'));
@@ -384,7 +405,8 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
           flush();
         }
         if ((s.kind === 'scatter' || s.kind === 'linesymbol') && s.marker !== 'none') {
-          for (const q of visible) items.push(...marker(s.marker, X(q.x), Y(q.y), s.markerSize, c, s.filled, Math.max(0.4, lw * 0.75)));
+          // Markers inside the axis range are drawn whole, even at the very edge
+          for (const q of visible) items.push(...marker(s.marker, X(q.x), Y(q.y), s.markerSize, c, s.filled, Math.max(0.4, lw * 0.75), false));
         }
         if (visible.length) {
           const xs2 = visible.map((q) => X(q.x));
@@ -399,7 +421,7 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
         const y = evalModel(r.fit.model, r.fit.params, x);
         if (okX(x) && okY(y)) pts.push([X(x), Math.max(py - ph, Math.min(py + 2 * ph, Y(y)))]);
       }
-      if (pts.length > 1) items.push({ ...line(pts, c, Math.max(0.5, lw)), join: 'round', cap: 'round', dash: s.kind === 'line' ? [3, 1.5] : undefined });
+      if (pts.length > 1) items.push({ ...line(pts, s.fit?.color ?? c, Math.max(0.5, lw)), join: 'round', cap: 'round', dash: DASH[s.fit?.lineStyle ?? 'solid'] });
     }
   }
 
@@ -419,8 +441,9 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
     const x = X(t.v);
     if (!categorical) items.push(line([[x, py + ph], [x, py + ph + tickSign * tickLen]], INK, aw, false));
     const ty = py + ph + tickOut + pad;
-    if (categorical && rotateCats) items.push(text(t.label, x, ty + fs * 0.35, fs, fam, 'end', -45));
-    else items.push(text(t.label, x, ty + fs * 0.8, fs, fam, 'middle'));
+    const tl = categorical ? literal(t.label) : t.label;
+    if (categorical && rotateCats) items.push(text(tl, x, ty + fs * 0.35, fs, fam, 'end', -45));
+    else items.push(text(tl, x, ty + fs * 0.8, fs, fam, 'middle'));
   }
   if (f.x.minorTicks && !categorical) for (const v of xs.minor) if (inRange(v, xs)) items.push(line([[X(v), py + ph], [X(v), py + ph + tickSign * tickLen * 0.55]], INK, aw, false));
   // y ticks and labels
@@ -431,13 +454,35 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
     items.push(text(t.label, px - tickOut - pad, y + fs * 0.35, fs, fam, 'end'));
   }
   if (f.y.minorTicks) for (const v of ys.minor) if (inRange(v, ys)) items.push(line([[px, Y(v)], [px - tickSign * tickLen * 0.55, Y(v)]], INK, aw, false));
+  // Mirrored ticks on the top and right axes
+  if (f.frame === 'box' && f.mirrorTicks) {
+    if (!categorical) {
+      for (const t of xs.ticks) if (inRange(t.v, xs)) items.push(line([[X(t.v), py], [X(t.v), py - tickSign * tickLen]], INK, aw, false));
+      if (f.x.minorTicks) for (const v of xs.minor) if (inRange(v, xs)) items.push(line([[X(v), py], [X(v), py - tickSign * tickLen * 0.55]], INK, aw, false));
+    }
+    for (const t of ys.ticks) if (inRange(t.v, ys)) items.push(line([[px + pw, Y(t.v)], [px + pw + tickSign * tickLen, Y(t.v)]], INK, aw, false));
+    if (f.y.minorTicks) for (const v of ys.minor) if (inRange(v, ys)) items.push(line([[px + pw, Y(v)], [px + pw + tickSign * tickLen * 0.55, Y(v)]], INK, aw, false));
+  }
   // Axis titles
+  // Over-long axis titles shrink to fit the page instead of being cut off
+  const fitSize = (label: string, room: number) => {
+    const w = layoutText(label, fs, fam).width;
+    const k = Math.min(1, room / Math.max(1, w));
+    if (k < 0.6) warn('An axis title is too long and was shrunk to fit.', '坐标轴标题太长，已缩小字号。');
+    return fs * k;
+  };
   if (xLabel) {
     const y = H - edge;
-    items.push(text(xLabel, px + pw / 2, y - fs * 0.15, fs, fam, 'middle'));
+    const cx = px + pw / 2;
+    const size = fitSize(xLabel, 2 * Math.min(cx - edge * 0.5, W - edge * 0.5 - cx));
+    items.push(text(xLabel, cx, y - fs * 0.15, size, fam, 'middle'));
   }
   regions.push({ kind: 'x', x: px, y: py + ph, w: pw, h: H - (py + ph) });
-  if (yLabel) items.push(text(yLabel, edge + fs * 0.85, py + ph / 2, fs, fam, 'middle', -90));
+  if (yLabel) {
+    const cy = py + ph / 2;
+    const size = fitSize(yLabel, 2 * Math.min(cy - edge * 0.5, H - edge * 0.5 - cy));
+    items.push(text(yLabel, edge + fs * 0.85, cy, size, fam, 'middle', -90));
+  }
   regions.push({ kind: 'y', x: 0, y: py, w: px, h: ph });
   if (f.title) {
     items.push(text(f.title, px + pw / 2, edge * 0.6 + fs * 1.15, fs * 1.15, fam, 'middle'));
@@ -453,10 +498,28 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
       lx = px + pw + fs;
       ly = py;
     } else {
-      lx = f.legend.endsWith('left') ? px + m : px + pw - m - legendW;
-      // Keep it on the page even when wider than the plot
-      lx = Math.max(edge * 0.5, Math.min(lx, W - edge * 0.5 - legendW));
-      ly = f.legend.startsWith('top') ? py + m * 0.6 : py + ph - m - legendH;
+      const place = (pos: string) => {
+        let x = pos.endsWith('left') ? px + m : px + pw - m - legendW;
+        // Keep it on the page even when wider than the plot
+        x = Math.max(edge * 0.5, Math.min(x, W - edge * 0.5 - legendW));
+        const y = pos.startsWith('top') ? py + m * 0.6 : py + ph - m - legendH;
+        return { x, y };
+      };
+      let pos: string = f.legend;
+      if (f.legend === 'auto') {
+        // Like matplotlib's "best": the corner that covers the least data
+        const shapes = items.filter((it) => it.t !== 'text' && it.clip);
+        let best = Infinity;
+        for (const cand of ['top-right', 'top-left', 'bottom-right', 'bottom-left']) {
+          const c = place(cand);
+          const cost = coverage(shapes, { x: c.x, y: c.y, w: legendW, h: legendH });
+          if (cost < best - 1e-9) {
+            best = cost;
+            pos = cand;
+          }
+        }
+      }
+      ({ x: lx, y: ly } = place(pos));
     }
     legendEntries.forEach((e, i) => {
       const cy = ly + legendRowH * (i + 0.5);
@@ -485,8 +548,8 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
 function fitSamples(r: Resolved, xLog: boolean, n: number): [number][] {
   const xs = r.pts.map((q) => q.x).filter((v) => Number.isFinite(v) && (!xLog || v > 0));
   if (!xs.length) return [];
-  let lo = Math.min(...xs);
-  let hi = Math.max(...xs);
+  let lo = r.fitRange ? r.fitRange[0] : Math.min(...xs);
+  let hi = r.fitRange ? r.fitRange[1] : Math.max(...xs);
   if (r.fit && (r.fit.model === 'power' || r.fit.model === 'logarithmic')) lo = Math.max(lo, Math.min(...xs.filter((v) => v > 0)));
   if (lo === hi) return [[lo]];
   const out: [number][] = [];
@@ -510,7 +573,7 @@ interface LegendEntry {
   fit?: boolean;
 }
 
-function buildLegend(series: Resolved[], f: Figure): LegendEntry[] {
+function buildLegend(series: Resolved[], f: Figure, lang: 'en' | 'zh'): LegendEntry[] {
   const out: LegendEntry[] = [];
   for (const r of series) {
     const s = r.s;
@@ -526,22 +589,63 @@ function buildLegend(series: Resolved[], f: Figure): LegendEntry[] {
       filled: s.filled,
       dash: DASH[s.lineStyle],
     });
-    if (r.fit && s.fit?.showEquation) {
+    if (r.fit && s.fit) {
       out.push({
-        label: `${r.fit.equation}, R^{2} = ${r.fit.r2 >= 0.99995 ? r.fit.r2.toFixed(5) : r.fit.r2.toFixed(4)}`,
-        color: r.color,
+        label: s.fit.showEquation
+          ? `${r.fit.equation}, R^{2} = ${r.fit.r2 >= 0.99995 ? r.fit.r2.toFixed(5) : r.fit.r2.toFixed(4)}`
+          : lang === 'zh'
+            ? `${r.label}（${MODEL_NAMES[s.fit.model].zh}拟合）`
+            : `${r.label} (${MODEL_NAMES[s.fit.model].en.toLowerCase()} fit)`,
+        color: s.fit.color ?? r.color,
         kind: 'line',
         line: true,
         marker: null,
         markerSize: 0,
         lineWidth: Math.max(0.5, s.lineWidth),
         filled: false,
-        dash: s.kind === 'line' ? [3, 1.5] : undefined,
+        dash: DASH[s.fit.lineStyle],
         fit: true,
       });
     }
   }
   return out;
+}
+
+/** How much drawn data a rectangle would cover (sampled), used to place the legend. */
+function coverage(shapes: Prim[], r: { x: number; y: number; w: number; h: number }): number {
+  let cost = 0;
+  const nx = 10;
+  const ny = 5;
+  const samples: [number, number][] = [];
+  for (let i = 0; i <= nx; i++) for (let j = 0; j <= ny; j++) samples.push([r.x + (r.w * i) / nx, r.y + (r.h * j) / ny]);
+  for (const s of shapes) {
+    if (s.t === 'circle') {
+      if (s.cx >= r.x - s.r && s.cx <= r.x + r.w + s.r && s.cy >= r.y - s.r && s.cy <= r.y + r.h + s.r) cost += 3;
+      continue;
+    }
+    if (s.t !== 'path') continue;
+    const pts = s.d.filter((c) => c[0] !== 'Z') as (['M', number, number] | ['L', number, number])[];
+    if (s.fill && s.d.length === 5) {
+      // Filled rectangle (bar): count covered samples
+      const xs = pts.map((p) => p[1]);
+      const ys = pts.map((p) => p[2]);
+      const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+      for (const [sx, sy] of samples) if (sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1) cost += 1;
+      continue;
+    }
+    for (let k = 1; k < pts.length; k++) {
+      const [, ax, ay] = pts[k - 1];
+      const [, bx, by] = pts[k];
+      // Segment passes through the box: count it (sampled along its length)
+      const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / 3));
+      for (let t = 0; t <= steps; t++) {
+        const x = ax + ((bx - ax) * t) / steps;
+        const y = ay + ((by - ay) * t) / steps;
+        if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) cost += 0.5;
+      }
+    }
+  }
+  return cost;
 }
 
 // ---------------- Primitive helpers ----------------

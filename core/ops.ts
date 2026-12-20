@@ -2,6 +2,7 @@
 import {
   axisSchema,
   figureSchema,
+  fitSchema,
   findColumn,
   findFigure,
   findSheet,
@@ -20,6 +21,19 @@ import {
 import { columnHeader } from './table.ts';
 import { summarize } from './stats.ts';
 import { num } from './model.ts';
+
+export function fitFromSpec(f: NonNullable<SeriesSpec['fit']>) {
+  return fitSchema.parse({
+    model: f.model,
+    degree: f.degree ?? 2,
+    showEquation: f.show_equation ?? true,
+    color: f.color ?? null,
+    lineStyle: f.line_style ?? 'solid',
+    xmin: f.x_min ?? null,
+    xmax: f.x_max ?? null,
+    weighted: f.weighted ?? false,
+  });
+}
 
 export function uniqueName(existing: string[], base: string): string {
   const set = new Set(existing);
@@ -42,7 +56,7 @@ export interface SeriesSpec {
   line_style?: Series['lineStyle'];
   filled?: boolean;
   bins?: number | null;
-  fit?: { model: FitModel; degree?: number; show_equation?: boolean } | null;
+  fit?: { model: FitModel; degree?: number; show_equation?: boolean; color?: string | null; line_style?: 'solid' | 'dash' | 'dot'; x_min?: number | null; x_max?: number | null; weighted?: boolean } | null;
 }
 
 /** Build a series from column names (or ids). */
@@ -67,7 +81,7 @@ export function makeSeries(sheet: Sheet, spec: SeriesSpec): Series {
     lineStyle: spec.line_style ?? 'solid',
     filled: spec.filled ?? true,
     bins: spec.bins ?? null,
-    fit: spec.fit ? { model: spec.fit.model, degree: spec.fit.degree ?? 2, showEquation: spec.fit.show_equation ?? true } : null,
+    fit: spec.fit ? fitFromSpec(spec.fit) : null,
   });
 }
 
@@ -79,7 +93,11 @@ export function makeSeries(sheet: Sheet, spec: SeriesSpec): Series {
 export function quickFigure(p: Project, sheet: Sheet, kind: SeriesKind, columnIds: string[], name?: string): Figure {
   const cols = (columnIds.length ? columnIds : sheet.columns.map((c) => c.id)).map((id) => findColumn(sheet, id));
   if (!cols.length) throw new UserError('The sheet has no columns.', '数据表没有列。');
-  const isErr = (n: string) => /^(sd|se|sem|std|stdev|err|error|±|uncertainty|ci|误差|标准差|标准误)\b/i.test(n.trim()) || /\b(sd|se|sem|error)$/i.test(n.trim());
+  // English names need word boundaries; Chinese names do not have them
+  const isErr = (n: string) => {
+    const t = n.trim();
+    return /^(sd|se|sem|std|stdev|err|error|±|uncertainty|ci)\b/i.test(t) || /\b(sd|se|sem|error)$/i.test(t) || /^(误差|标准差|标准误|不确定度|偏差|±)|(误差|标准差|标准误|不确定度)$/.test(t);
+  };
   let x: string | null = null;
   let rest = cols;
   if (kind === 'histogram' || kind === 'box') {

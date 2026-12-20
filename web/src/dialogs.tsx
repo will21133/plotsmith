@@ -159,6 +159,7 @@ export function ExportDialog({ projectId, figure, flush, onClose }: { projectId:
       title={t('exportTitle')}
       onClose={onClose}
       width={440}
+      bodyClass="fixed"
       footer={
         <>
           <button type="button" className="btn" onClick={onClose}>
@@ -218,6 +219,7 @@ export function AIDialog({ onClose }: { onClose: () => void }) {
           <h3>{t('claudeDesktop')}</h3>
           <p className="muted small">{t('claudeDesktopHint')}</p>
           <CopyBlock text={json} />
+          <p className="muted small">{t('aiMerge')}</p>
           <h3>{t('claudeCode')}</h3>
           <CopyBlock text={cli} />
           <h3>{t('tryAsking')}</h3>

@@ -142,7 +142,14 @@ export function makeServer(store: Store, port: number) {
       'POST',
       /^\/api\/projects$/,
       (_m, b) => {
-        const p: Project = b.example ? exampleProject(lang(b)) : emptyProject(String(b.name || (lang(b) === 'zh' ? '未命名项目' : 'Untitled project')).slice(0, 200));
+        const taken = store.list().map((x) => x.name);
+        const unique = (n: string) => {
+          if (!taken.includes(n)) return n;
+          for (let i = 2; ; i++) if (!taken.includes(`${n} ${i}`)) return `${n} ${i}`;
+        };
+        const ex = b.example ? exampleProject(lang(b)) : null;
+        if (ex) ex.name = unique(ex.name);
+        const p: Project = ex ?? emptyProject(String(b.name || (lang(b) === 'zh' ? '未命名项目' : 'Untitled project')).slice(0, 200));
         const id = store.create(p);
         return { id, rev: store.rev(id) };
       },

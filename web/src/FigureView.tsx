@@ -65,13 +65,13 @@ export function FigureView({ figure, scene, onPick }: { figure: Figure; scene: S
           </span>
         )}
         <span className="spacer" />
-        <button type="button" className="icon-btn" onClick={() => step(-1)} aria-label="Zoom out">
+        <button type="button" className="icon-btn" onClick={() => step(-1)} aria-label={t('zoomOut')}>
           <Minus size={14} />
         </button>
         <button type="button" className="zoom-label" onClick={() => setZoom(zoom === null ? 1 : null)} title={t('fitWindow')}>
           {zoom === null ? t('fitWindow') : `${Math.round(k * 100)}%`}
         </button>
-        <button type="button" className="icon-btn" onClick={() => step(1)} aria-label="Zoom in">
+        <button type="button" className="icon-btn" onClick={() => step(1)} aria-label={t('zoomIn')}>
           <Plus size={14} />
         </button>
       </footer>

@@ -5,6 +5,7 @@ import { summarize } from '../../core/stats.ts';
 import { fmtNum } from '../../core/fit.ts';
 import { t } from './i18n.ts';
 import { Row, Section, TextInput } from './ui.tsx';
+import { sup } from './Inspector.tsx';
 
 const KINDS: { kind: SeriesKind; icon: React.ReactNode }[] = [
   { kind: 'scatter', icon: <ChartScatter size={15} /> },
@@ -39,13 +40,12 @@ export function SheetPanel({
           <TextInput value={sheet.name} onChange={(v) => v.trim() && onRename(v.trim())} />
         </Row>
         <p className="muted small">
-          {t('rowsCount', { n: rowCount(sheet) })} · {sheet.columns.length} {t('columns')}
+          {t('rowsCount', { n: rowCount(sheet) })} · {sheet.columns.length} {sheet.columns.length === 1 && t('columns') === 'columns' ? 'column' : t('columns')}
         </p>
       </Section>
       <Section title={t('plotSelected')}>
-        {cols.length === 0 ? (
-          <p className="muted small">{t('selectColumnsHint')}</p>
-        ) : (
+        {cols.length === 0 && <p className="muted small">{t('selectColumnsHint')} {t('plotAllHint')}</p>}
+        {(
           <div className="plot-buttons">
             {KINDS.map((k) => (
               <button key={k.kind} type="button" className="btn plot-btn" onClick={() => onPlot(k.kind)}>
@@ -65,7 +65,7 @@ export function SheetPanel({
           else nums.push(x);
         }
         const st = summarize(nums, missing);
-        const f = (v: number) => (Number.isFinite(v) ? fmtNum(v, 5).replace(/\^\{?(−?\d+)\}?/, '^$1') : '—');
+        const f = (v: number) => (Number.isFinite(v) ? sup(fmtNum(v, 5)) : '—');
         return (
           <Section
             key={c.id}

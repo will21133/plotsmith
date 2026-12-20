@@ -2,6 +2,7 @@
 import { ArrowDown, ArrowUp, Copy, Plus, Trash2 } from 'lucide-react';
 import {
   FIT_MODELS,
+  fitSchema,
   LEGEND_POSITIONS,
   MARKERS,
   PALETTES,
@@ -76,13 +77,14 @@ export function Inspector({ project, figure, scene, update }: { project: Project
             <Segmented value={figure.ticks} options={[{ value: 'out', label: t('ticksOut') }, { value: 'in', label: t('ticksIn') }]} onChange={(v) => set('ticks', v)} />
           </Row>
         </div>
+        {figure.frame === 'box' && <Check label={t('mirrorTicks')} checked={figure.mirrorTicks} onChange={(v) => set('mirrorTicks', v)} />}
         <Row label={t('title')}>
           <TextInput value={figure.title} onChange={(v) => set('title', v)} />
         </Row>
       </Section>
 
-      <AxisSection id="sec-x" title={t('xAxis')} axis={figure.x} onChange={(a) => update((f) => ({ ...f, x: a }), 'fig.x')} />
-      <AxisSection id="sec-y" title={t('yAxis')} axis={figure.y} onChange={(a) => update((f) => ({ ...f, y: a }), 'fig.y')} />
+      <AxisSection id="sec-x" title={t('xAxis')} axis={figure.x} onChange={(a, key) => update((f) => ({ ...f, x: a }), key)} />
+      <AxisSection id="sec-y" title={t('yAxis')} axis={figure.y} onChange={(a, key) => update((f) => ({ ...f, y: a }), key)} />
 
       <Section
         title={t('series')}
@@ -117,7 +119,8 @@ export function Inspector({ project, figure, scene, update }: { project: Project
             onChange={(ns) => update((f) => ({ ...f, series: f.series.map((x) => (x.id === s.id ? ns : x)) }), `ser.${s.id}`)}
             onMove={(d) =>
               update((f) => {
-                const arr = f.series.slice();
+                // Pin automatic colours first, so each series keeps its colour when reordered
+                const arr = f.series.map((x, k) => (x.color ? x : { ...x, color: colors[k] }));
                 const j = i + d;
                 if (j < 0 || j >= arr.length) return f;
                 [arr[i], arr[j]] = [arr[j], arr[i]];
@@ -141,8 +144,8 @@ export function Inspector({ project, figure, scene, update }: { project: Project
   );
 }
 
-function AxisSection({ title, axis, onChange, id }: { title: string; axis: Axis; onChange: (a: Axis) => void; id: string }) {
-  const set = <K extends keyof Axis>(k: K, v: Axis[K]) => onChange({ ...axis, [k]: v });
+function AxisSection({ title, axis, onChange, id }: { title: string; axis: Axis; onChange: (a: Axis, key: string) => void; id: string }) {
+  const set = <K extends keyof Axis>(k: K, v: Axis[K]) => onChange({ ...axis, [k]: v }, `${id}.${String(k)}`);
   return (
     <Section title={title} id={id}>
       <Row label={t('label')}>
@@ -159,6 +162,11 @@ function AxisSection({ title, axis, onChange, id }: { title: string; axis: Axis;
           <NumberInput value={axis.max} nullable placeholder={t('auto')} onChange={(v) => set('max', v)} />
         </Row>
       </div>
+      {axis.scale === 'linear' && (
+        <Row label={t('tickStep')}>
+          <NumberInput value={axis.step} nullable min={0} placeholder={t('auto')} onChange={(v) => set('step', v && v > 0 ? v : null)} />
+        </Row>
+      )}
       <div className="checks">
         <Check label={t('grid')} checked={axis.grid} onChange={(v) => set('grid', v)} />
         <Check label={t('minorTicks')} checked={axis.minorTicks} onChange={(v) => set('minorTicks', v)} />
@@ -291,7 +299,7 @@ function SeriesCard({
               <Select
                 value={s.fit?.model ?? ''}
                 options={[{ value: '', label: t('none') }, ...FIT_MODELS.map((m) => ({ value: m, label: MODEL_INFO[m][lang] }))]}
-                onChange={(v) => set('fit', v ? { model: v as FitModel, degree: s.fit?.degree ?? 2, showEquation: s.fit?.showEquation ?? true } : null)}
+                onChange={(v) => set('fit', v ? fitSchema.parse({ ...(s.fit ?? {}), model: v as FitModel }) : null)}
               />
             </Row>
             {s.fit?.model === 'polynomial' && (
@@ -300,21 +308,48 @@ function SeriesCard({
               </Row>
             )}
           </div>
-          {s.fit && <Check label={t('showEquation')} checked={s.fit.showEquation} onChange={(v) => set('fit', { ...s.fit!, showEquation: v })} />}
+          {s.fit && (
+            <>
+              <Row label={t('fitColor')}>
+                <ColorInput value={s.fit.color} auto={s.color ?? autoColor} onChange={(v) => set('fit', { ...s.fit!, color: v })} />
+              </Row>
+              <Row label={t('lineStyle')}>
+                <Select value={s.fit.lineStyle} options={(['solid', 'dash', 'dot'] as const).map((v) => ({ value: v, label: t(v) }))} onChange={(v) => set('fit', { ...s.fit!, lineStyle: v })} />
+              </Row>
+              <Row label={t('fitRange')}>
+                <span className="range">
+                  <NumberInput value={s.fit.xmin} nullable placeholder={t('auto')} onChange={(v) => set('fit', { ...s.fit!, xmin: v })} />
+                  <span className="muted">–</span>
+                  <NumberInput value={s.fit.xmax} nullable placeholder={t('auto')} onChange={(v) => set('fit', { ...s.fit!, xmax: v })} />
+                </span>
+              </Row>
+              <div className="checks">
+                <Check label={t('showEquation')} checked={s.fit.showEquation} onChange={(v) => set('fit', { ...s.fit!, showEquation: v })} />
+                <Check label={t('weighted')} checked={s.fit.weighted} onChange={(v) => set('fit', { ...s.fit!, weighted: v })} />
+              </div>
+            </>
+          )}
         </>
       )}
     </div>
   );
 }
 
+const SUP: Record<string, string> = { '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴', '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹', '−': '⁻', '-': '⁻' };
+/** "1.2×10^-5" → "1.2×10⁻⁵" for display. */
+export const sup = (s: string) => s.replace(/\^\{?([−-]?\d+)\}?/g, (_, e: string) => [...e].map((c) => SUP[c] ?? c).join(''));
+
 function FitTable({ label, r }: { label: string; r: FitResult }) {
   const lang = useLang();
   const text = [
     `${label} — ${MODEL_INFO[r.model][lang]}: ${r.formula}`,
     ...r.names.map((n, i) => `${n}\t${r.params[i]}\t± ${r.stderr[i]}`),
+    ...r.derived.map((d) => `${d.name}\t${d.value}\t± ${d.stderr}`),
     `R²\t${r.r2}`,
     `Adj. R²\t${r.adjR2}`,
+    `Reduced χ²\t${r.chi2red}`,
     `n\t${r.n}`,
+    r.weighted ? 'Weighted by 1/σ²' : 'Unweighted',
   ].join('\n');
   return (
     <div className="fit">
@@ -344,8 +379,15 @@ function FitTable({ label, r }: { label: string; r: FitResult }) {
           {r.names.map((n, i) => (
             <tr key={n}>
               <td>{n}</td>
-              <td>{fmtNum(r.params[i], 6).replace(/\^(−?\d+)/, '^$1')}</td>
-              <td>{fmtNum(r.stderr[i], 3)}</td>
+              <td>{sup(fmtNum(r.params[i], 6))}</td>
+              <td>{sup(fmtNum(r.stderr[i], 3))}</td>
+            </tr>
+          ))}
+          {r.derived.map((d, i) => (
+            <tr key={d.name} className={i === 0 ? 'sep' : ''}>
+              <td>{d.name}</td>
+              <td>{sup(fmtNum(d.value, 6))}</td>
+              <td>{sup(fmtNum(d.stderr, 3))}</td>
             </tr>
           ))}
           <tr className="sep">
@@ -357,8 +399,14 @@ function FitTable({ label, r }: { label: string; r: FitResult }) {
             <td colSpan={2}>{r.adjR2.toFixed(6)}</td>
           </tr>
           <tr>
+            <td>{t('chi2red')}</td>
+            <td colSpan={2}>{sup(fmtNum(r.chi2red, 5))}</td>
+          </tr>
+          <tr>
             <td>n</td>
-            <td colSpan={2}>{r.n}</td>
+            <td colSpan={2}>
+              {r.n} · {r.weighted ? t('weightedNote') : t('unweightedNote')}
+            </td>
           </tr>
         </tbody>
       </table>

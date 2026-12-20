@@ -41,18 +41,28 @@ export const axisSchema = z.object({
   max: z.number().finite().nullable().default(null),
   grid: z.boolean().default(false),
   minorTicks: z.boolean().default(true),
+  /** Major tick spacing (linear axes); null = automatic */
+  step: z.number().positive().finite().nullable().default(null),
 });
 
 export const SERIES_KINDS = ['scatter', 'line', 'linesymbol', 'bar', 'histogram', 'box'] as const;
 export const MARKERS = ['circle', 'square', 'triangle', 'diamond', 'cross', 'plus', 'none'] as const;
 export const FIT_MODELS = ['linear', 'polynomial', 'exponential', 'exp_offset', 'power', 'logarithmic', 'gaussian'] as const;
 export const PALETTES = ['okabe-ito', 'tab10', 'viridis', 'grayscale'] as const;
-export const LEGEND_POSITIONS = ['top-right', 'top-left', 'bottom-right', 'bottom-left', 'outside-right', 'none'] as const;
+export const LEGEND_POSITIONS = ['auto', 'top-right', 'top-left', 'bottom-right', 'bottom-left', 'outside-right', 'none'] as const;
 
 export const fitSchema = z.object({
   model: z.enum(FIT_MODELS),
   degree: z.number().int().min(2).max(6).default(2),
   showEquation: z.boolean().default(true),
+  /** Fit-line colour; null = same as the series */
+  color: color.nullable().default(null),
+  lineStyle: z.enum(['solid', 'dash', 'dot']).default('solid'),
+  /** Only fit points with x in this range */
+  xmin: z.number().finite().nullable().default(null),
+  xmax: z.number().finite().nullable().default(null),
+  /** Weight points by 1/σ² using the series' Y-error column */
+  weighted: z.boolean().default(false),
 });
 
 export const seriesSchema = z.object({
@@ -86,7 +96,9 @@ export const figureSchema = z.object({
   title: text(300).default(''),
   frame: z.enum(['box', 'open']).default('open'),
   ticks: z.enum(['out', 'in']).default('out'),
-  legend: z.enum(LEGEND_POSITIONS).default('top-right'),
+  legend: z.enum(LEGEND_POSITIONS).default('auto'),
+  /** Ticks also on the top and right axes (box frame) */
+  mirrorTicks: z.boolean().default(false),
   x: axisSchema.default(() => axisSchema.parse({})),
   y: axisSchema.default(() => axisSchema.parse({})),
   series: z.array(seriesSchema).max(100).default([]),

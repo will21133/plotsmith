@@ -25,7 +25,7 @@ import {
   type Project,
 } from '../core/model.ts';
 import { parseTable, sheetFromColumns, sheetFromTable } from '../core/table.ts';
-import { describeFigure, describeSheet, makeSeries, patchFigure, patchSeries, projectOutline, quickFigure, uniqueName, type SeriesSpec } from '../core/ops.ts';
+import { describeFigure, describeSheet, fitFromSpec, makeSeries, patchFigure, patchSeries, projectOutline, quickFigure, uniqueName, type SeriesSpec } from '../core/ops.ts';
 import { fitModel, MODEL_INFO } from '../core/fit.ts';
 import { exampleProject } from '../core/examples.ts';
 import { figureSchema } from '../core/model.ts';
@@ -80,6 +80,11 @@ export function createMcpServer(store: Store): McpServer {
       model: z.enum(FIT_MODELS).describe(Object.entries(MODEL_INFO).map(([k, v]) => `${k}: ${v.formula(2)}`).join('; ')),
       degree: z.number().int().min(2).max(6).optional().describe('Polynomial degree (2–6)'),
       show_equation: z.boolean().optional().describe('Show the fitted equation and R² in the legend (default true)'),
+      color: z.string().regex(/^#[0-9a-fA-F]{6}$/).nullable().optional().describe('Fit-line colour; omit to use the series colour'),
+      line_style: z.enum(['solid', 'dash', 'dot']).optional(),
+      x_min: z.number().nullable().optional().describe('Only fit points with x ≥ x_min'),
+      x_max: z.number().nullable().optional().describe('Only fit points with x ≤ x_max'),
+      weighted: z.boolean().optional().describe('Weight points by 1/σ² from the series y_error column'),
     })
     .describe('Curve fit drawn over the series');
   const seriesSpec = z.object({
@@ -106,6 +111,7 @@ export function createMcpServer(store: Store): McpServer {
       max: z.number().nullable().optional().describe('Upper bound; null for automatic'),
       grid: z.boolean().optional().describe('Light grid lines at major ticks'),
       minor_ticks: z.boolean().optional(),
+      step: z.number().positive().nullable().optional().describe('Major tick spacing (linear axes); null for automatic'),
     })
     .optional();
   const style = {
@@ -121,6 +127,7 @@ export function createMcpServer(store: Store): McpServer {
     legend: z.enum(LEGEND_POSITIONS).optional(),
     frame: z.enum(['box', 'open']).optional().describe('open = left and bottom axes only; box = closed frame'),
     ticks: z.enum(['out', 'in']).optional(),
+    mirror_ticks: z.boolean().optional().describe('Ticks also on top and right (with frame "box")'),
     x_axis: axisSpec,
     y_axis: axisSpec,
   };
@@ -143,6 +150,7 @@ export function createMcpServer(store: Store): McpServer {
     if (s.legend !== undefined) patch.legend = s.legend;
     if (s.frame !== undefined) patch.frame = s.frame;
     if (s.ticks !== undefined) patch.ticks = s.ticks;
+    if (s.mirror_ticks !== undefined) patch.mirrorTicks = s.mirror_ticks;
     for (const [k, a] of [['x', s.x_axis], ['y', s.y_axis]] as const) {
       if (!a) continue;
       const ax: Record<string, unknown> = {};
@@ -152,6 +160,7 @@ export function createMcpServer(store: Store): McpServer {
       if (a.max !== undefined) ax.max = a.max;
       if (a.grid !== undefined) ax.grid = a.grid;
       if (a.minor_ticks !== undefined) ax.minorTicks = a.minor_ticks;
+      if (a.step !== undefined) ax.step = a.step;
       patch[k] = ax;
     }
     return patch;
@@ -167,7 +176,7 @@ export function createMcpServer(store: Store): McpServer {
     if (s.filled !== undefined) out.filled = s.filled;
     if (s.bins !== undefined) out.bins = s.bins;
     if (s.kind !== undefined) out.kind = s.kind;
-    if (s.fit !== undefined) out.fit = s.fit ? { model: s.fit.model, degree: s.fit.degree ?? 2, showEquation: s.fit.show_equation ?? true } : null;
+    if (s.fit !== undefined) out.fit = s.fit ? fitFromSpec(s.fit) : null;
     return out;
   };
   const figureResult = (p: Project, ref: string) => {
@@ -424,24 +433,37 @@ export function createMcpServer(store: Store): McpServer {
       title: 'Fit curve',
       description:
         'Least-squares fit of y against x: linear, polynomial (degree 2–6), exponential, power, logarithmic or Gaussian. Returns parameters with standard errors, R², adjusted R² and residual SD. Accuracy is verified against NIST StRD reference datasets. To draw the fit, use update_series with fit.',
-      inputSchema: { project_id: pid, sheet: sheetRef, x: z.string().describe('X column'), y: z.string().describe('Y column'), model: z.enum(FIT_MODELS), degree: z.number().int().min(2).max(6).optional() },
+      inputSchema: {
+        project_id: pid,
+        sheet: sheetRef,
+        x: z.string().describe('X column'),
+        y: z.string().describe('Y column'),
+        model: z.enum(FIT_MODELS),
+        degree: z.number().int().min(2).max(6).optional(),
+        y_error: z.string().optional().describe('Column of σ for a weighted fit (weights 1/σ²)'),
+        x_min: z.number().optional(),
+        x_max: z.number().optional(),
+      },
       annotations: { readOnlyHint: true },
     },
-    wrap(({ project_id, sheet, x, y, model, degree }: { project_id: string; sheet: string; x: string; y: string; model: any; degree?: number }) => {
+    wrap(({ project_id, sheet, x, y, model, degree, y_error, x_min, x_max }: { project_id: string; sheet: string; x: string; y: string; model: any; degree?: number; y_error?: string; x_min?: number; x_max?: number }) => {
       const s = findSheet(store.read(project_id), sheet);
       const cx = findColumn(s, x);
       const cy = findColumn(s, y);
+      const ce = y_error ? findColumn(s, y_error) : null;
       const xs: number[] = [];
       const ys: number[] = [];
+      const es: (number | null)[] = [];
       for (let i = 0; i < Math.max(cx.values.length, cy.values.length); i++) {
         const a = num(cx.values[i]);
         const b = num(cy.values[i]);
-        if (a !== null && b !== null) {
-          xs.push(a);
-          ys.push(b);
-        }
+        if (a === null || b === null) continue;
+        if ((x_min !== undefined && a < x_min) || (x_max !== undefined && a > x_max)) continue;
+        xs.push(a);
+        ys.push(b);
+        es.push(ce ? num(ce.values[i]) : null);
       }
-      return fitSummary(fitModel(model, xs, ys, degree ?? 2), `${cy.name} vs ${cx.name}`);
+      return fitSummary(fitModel(model, xs, ys, degree ?? 2, ce ? es : undefined), `${cy.name} vs ${cx.name}`);
     }),
   );
 
@@ -509,9 +531,12 @@ function fitSummary(r: import('../core/fit.ts').FitResult, label: string) {
     formula: r.formula,
     equation: r.equation.replace(/\^\{?(−?[\d.]+)\}?/g, '^$1'),
     parameters: Object.fromEntries(r.names.map((n, i) => [n, { value: sig(r.params[i]), std_error: sig(r.stderr[i]) }])),
+    derived: Object.fromEntries(r.derived.map((d) => [d.name, { value: sig(d.value), std_error: sig(d.stderr) }])),
     r_squared: sig(r.r2),
     adj_r_squared: sig(r.adjR2),
     residual_sd: sig(r.sigma),
+    reduced_chi_square: sig(r.chi2red),
+    weighted: r.weighted,
     n: r.n,
     dof: r.dof,
   };

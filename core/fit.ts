@@ -23,6 +23,11 @@ export interface FitResult {
   /** The model with fitted numbers, e.g. "y = 1.23 + 4.56x" */
   equation: string;
   iterations?: number;
+  /** Reduced chi-square: weighted SSE / (n − p) */
+  chi2red: number;
+  weighted: boolean;
+  /** Quantities computed from the parameters (FWHM, area, time constant …) */
+  derived: { name: string; value: number; stderr: number }[];
 }
 
 // ---------------- Linear algebra ----------------
@@ -103,17 +108,22 @@ export function lstsq(A: number[][], b: number[]): { x: number[]; xtxInv: number
 
 export type ModelFn = (x: number, p: number[]) => number;
 
-function stats(x: number[], y: number[], f: (x: number) => number, p: number) {
+function stats(x: number[], y: number[], f: (x: number) => number, p: number, w?: number[]) {
   const n = y.length;
+  const wt = (i: number) => (w ? w[i] : 1);
   let mean = 0;
-  for (const v of y) mean += v;
-  mean /= n;
+  let sw = 0;
+  for (let i = 0; i < n; i++) {
+    mean += wt(i) * y[i];
+    sw += wt(i);
+  }
+  mean /= sw;
   let sse = 0;
   let sst = 0;
   for (let i = 0; i < n; i++) {
     const r = y[i] - f(x[i]);
-    sse += r * r;
-    sst += (y[i] - mean) ** 2;
+    sse += wt(i) * r * r;
+    sst += wt(i) * (y[i] - mean) ** 2;
   }
   const dof = n - p;
   const r2 = sst > 0 ? 1 - sse / sst : 1;
@@ -122,11 +132,12 @@ function stats(x: number[], y: number[], f: (x: number) => number, p: number) {
 }
 
 /** Linear-in-parameters fit y ≈ Σ p_j·basis_j(x). */
-export function fitLinearBasis(x: number[], y: number[], basis: ((x: number) => number)[]) {
-  const A = x.map((xi) => basis.map((g) => g(xi)));
-  const { x: p, xtxInv } = lstsq(A, y);
+export function fitLinearBasis(x: number[], y: number[], basis: ((x: number) => number)[], w?: number[]) {
+  const sq = (i: number) => (w ? Math.sqrt(w[i]) : 1);
+  const A = x.map((xi, i) => basis.map((g) => g(xi) * sq(i)));
+  const { x: p, xtxInv } = lstsq(A, y.map((v, i) => v * sq(i)));
   const f = (xi: number) => basis.reduce((s, g, j) => s + p[j] * g(xi), 0);
-  const st = stats(x, y, f, p.length);
+  const st = stats(x, y, f, p.length, w);
   const s2 = st.dof > 0 ? st.sse / st.dof : 0;
   const se = p.map((_, j) => Math.sqrt(Math.max(0, s2 * xtxInv[j][j])));
   return { params: p, stderr: se, ...st };
@@ -136,6 +147,8 @@ export interface LMOptions {
   maxIter?: number;
   tol?: number;
   jac?: (x: number, p: number[]) => number[];
+  /** Point weights (1/σ²) */
+  weights?: number[];
 }
 
 /** Levenberg–Marquardt least squares for y ≈ f(x, p). */
@@ -146,13 +159,18 @@ export function levenbergMarquardt(x: number[], y: number[], f: ModelFn, p0: num
   const maxIter = opts.maxIter ?? 500;
   const tol = opts.tol ?? 1e-15;
   let p = p0.slice();
+  const sq = opts.weights ? opts.weights.map(Math.sqrt) : null;
   const resid = (q: number[]) => {
     const r = new Array(n);
-    for (let i = 0; i < n; i++) r[i] = y[i] - f(x[i], q);
+    for (let i = 0; i < n; i++) r[i] = (y[i] - f(x[i], q)) * (sq ? sq[i] : 1);
     return r;
   };
   const ssq = (r: number[]) => r.reduce((s, v) => s + v * v, 0);
-  const jacobian = (q: number[]) => {
+  const jacobian = (q: number[]): number[][] => {
+    if (sq) return rawJacobian(q).map((row, i) => row.map((v) => v * sq[i]));
+    return rawJacobian(q);
+  };
+  const rawJacobian = (q: number[]) => {
     if (opts.jac) return x.map((xi) => opts.jac!(xi, q));
     const J: number[][] = Array.from({ length: n }, () => new Array(k).fill(0));
     for (let j = 0; j < k; j++) {
@@ -218,7 +236,7 @@ export function levenbergMarquardt(x: number[], y: number[], f: ModelFn, p0: num
   }
   const J = jacobian(p);
   const { xtxInv } = lstsq(J, new Array(n).fill(0));
-  const st = stats(x, y, (xi) => f(xi, p), k);
+  const st = stats(x, y, (xi) => f(xi, p), k, opts.weights);
   const s2 = st.dof > 0 ? st.sse / st.dof : 0;
   const stderr = p.map((_, j) => Math.sqrt(Math.max(0, s2 * xtxInv[j][j])));
   if (p.some((v) => !Number.isFinite(v))) throw new UserError('The fit did not converge.', '拟合没有收敛。');
@@ -235,7 +253,7 @@ export const MODEL_INFO: Record<FitModel, { en: string; zh: string; formula: (de
     formula: (d) => 'y = ' + Array.from({ length: d + 1 }, (_, i) => (i === 0 ? 'a0' : i === 1 ? 'a1·x' : `a${i}·x^${i}`)).join(' + '),
   },
   exponential: { en: 'Exponential', zh: '指数', formula: () => 'y = a·exp(b·x)' },
-  exp_offset: { en: 'Exponential + offset', zh: '指数（带偏移）', formula: () => 'y = y0 + A·exp(b·x)' },
+  exp_offset: { en: 'Exponential + offset', zh: '指数+偏移', formula: () => 'y = y0 + A·exp(b·x)' },
   power: { en: 'Power', zh: '幂函数', formula: () => 'y = a·x^b' },
   logarithmic: { en: 'Logarithmic', zh: '对数', formula: () => 'y = a + b·ln(x)' },
   gaussian: { en: 'Gaussian', zh: '高斯', formula: () => 'y = y0 + A·exp(−(x − xc)²/(2w²))' },
@@ -283,7 +301,7 @@ function equationFor(model: FitModel, p: number[], sig = 4): string {
     case 'logarithmic':
       return `y = ${fmtNum(p[0], sig)}${signed(p[1], sig)}·ln x`;
     case 'gaussian':
-      return `y = ${fmtNum(p[0], sig)}${signed(p[1], sig)}·exp(−(x − ${fmtNum(p[2], sig)})²/(2·${fmtNum(p[3], sig)}²))`;
+      return `y = ${fmtNum(p[0], sig)}${signed(p[1], sig)}·exp(−(x${signed(-p[2], sig)})²/(2·${fmtNum(Math.abs(p[3]), sig)}²))`;
   }
 }
 
@@ -310,12 +328,19 @@ export function evalModel(model: FitModel, p: number[], x: number): number {
 }
 
 /** Fit one of the built-in models. Points with non-finite values are ignored. */
-export function fitModel(model: FitModel, xs: number[], ys: number[], degree = 2): FitResult {
+export function fitModel(model: FitModel, xs: number[], ys: number[], degree = 2, sigmas?: (number | null)[]): FitResult {
   let x: number[] = [];
   let y: number[] = [];
+  let w: number[] | undefined = sigmas ? [] : undefined;
   for (let i = 0; i < Math.min(xs.length, ys.length); i++) {
     if (!Number.isFinite(xs[i]) || !Number.isFinite(ys[i])) continue;
     if ((model === 'power' || model === 'logarithmic') && xs[i] <= 0) continue;
+    if (sigmas) {
+      const sg = sigmas[i];
+      // Weighted fits skip points without a positive error
+      if (sg === null || sg === undefined || !(Math.abs(sg) > 0)) continue;
+      w!.push(1 / (sg * sg));
+    }
     x.push(xs[i]);
     y.push(ys[i]);
   }
@@ -330,15 +355,15 @@ export function fitModel(model: FitModel, xs: number[], ys: number[], degree = 2
   let names: string[];
   switch (model) {
     case 'linear':
-      r = fitLinearBasis(x, y, [() => 1, (t) => t]);
+      r = fitLinearBasis(x, y, [() => 1, (t) => t], w);
       names = ['a', 'b'];
       break;
     case 'polynomial':
-      r = fitLinearBasis(x, y, Array.from({ length: deg! + 1 }, (_, i) => (t: number) => t ** i));
+      r = fitLinearBasis(x, y, Array.from({ length: deg! + 1 }, (_, i) => (t: number) => t ** i), w);
       names = Array.from({ length: deg! + 1 }, (_, i) => `a${i}`);
       break;
     case 'logarithmic':
-      r = fitLinearBasis(x, y, [() => 1, (t) => Math.log(t)]);
+      r = fitLinearBasis(x, y, [() => 1, (t) => Math.log(t)], w);
       names = ['a', 'b'];
       break;
     case 'exponential': {
@@ -358,6 +383,7 @@ export function fitModel(model: FitModel, xs: number[], ys: number[], degree = 2
         p0 = [sign * Math.exp(l.params[0]), l.params[1]];
       }
       r = levenbergMarquardt(x, y, (t, p) => p[0] * Math.exp(p[1] * t), p0, {
+        weights: w,
         jac: (t, p) => {
           const e = Math.exp(p[1] * t);
           return [e, p[0] * t * e];
@@ -392,7 +418,7 @@ export function fitModel(model: FitModel, xs: number[], ys: number[], degree = 2
         if (px.length < 2 || new Set(px).size < 2) continue;
         const l = fitLinearBasis(px, py, [() => 1, (t) => t]);
         try {
-          const r = levenbergMarquardt(x, y, f, [y0, sign * Math.exp(l.params[0]), l.params[1]], { jac });
+          const r = levenbergMarquardt(x, y, f, [y0, sign * Math.exp(l.params[0]), l.params[1]], { jac, weights: w });
           if (!best || r.sse < best.sse) best = r;
         } catch (e) {
           lastErr = e;
@@ -419,6 +445,7 @@ export function fitModel(model: FitModel, xs: number[], ys: number[], degree = 2
         p0 = [sign * Math.exp(l.params[0]), l.params[1]];
       }
       r = levenbergMarquardt(x, y, (t, p) => p[0] * Math.pow(t, p[1]), p0, {
+        weights: w,
         jac: (t, p) => {
           const e = Math.pow(t, p[1]);
           return [e, p[0] * e * Math.log(t)];
@@ -431,6 +458,7 @@ export function fitModel(model: FitModel, xs: number[], ys: number[], degree = 2
       const order = x.map((_, i) => i).sort((a, b) => x[a] - x[b]);
       const sx = order.map((i) => x[i]);
       const sy = order.map((i) => y[i]);
+      const swt = w ? order.map((i) => w![i]) : undefined;
       const ymin = Math.min(...sy);
       const ymax = Math.max(...sy);
       // Peak or dip: whichever deviates more from the median
@@ -448,6 +476,7 @@ export function fitModel(model: FitModel, xs: number[], ys: number[], degree = 2
       const w0 = Math.max((sx[hi] - sx[lo]) / 2.3548, span / 100);
       const g = (t: number, p: number[]) => p[0] + p[1] * Math.exp(-((t - p[2]) ** 2) / (2 * p[3] * p[3]));
       r = levenbergMarquardt(sx, sy, g, [base, amp, sx[peak], w0], {
+        weights: swt,
         jac: (t, p) => {
           const d = t - p[2];
           const e = Math.exp(-(d * d) / (2 * p[3] * p[3]));
@@ -458,6 +487,7 @@ export function fitModel(model: FitModel, xs: number[], ys: number[], degree = 2
       names = ['y0', 'A', 'xc', 'w'];
       x = sx;
       y = sy;
+      w = swt;
       break;
     }
   }
@@ -476,5 +506,32 @@ export function fitModel(model: FitModel, xs: number[], ys: number[], degree = 2
     formula: MODEL_INFO[model].formula(deg ?? 0),
     equation: equationFor(model, r.params),
     iterations: r.iterations,
+    chi2red: r.dof > 0 ? r.sse / r.dof : 0,
+    weighted: !!w,
+    derived: derivedValues(model, r.params, r.stderr),
   };
+}
+
+/** Values people usually want from a fit, with standard errors by first-order propagation. */
+function derivedValues(model: FitModel, p: number[], se: number[]): FitResult['derived'] {
+  const K = 2 * Math.sqrt(2 * Math.LN2); // FWHM = 2.3548 σ
+  if (model === 'gaussian') {
+    const area = p[1] * Math.abs(p[3]) * Math.sqrt(2 * Math.PI);
+    const rel = Math.hypot(se[1] / (p[1] || 1), se[3] / (p[3] || 1));
+    return [
+      { name: 'FWHM', value: K * Math.abs(p[3]), stderr: K * se[3] },
+      { name: 'Area', value: area, stderr: Math.abs(area) * rel },
+    ];
+  }
+  if (model === 'exponential' || model === 'exp_offset') {
+    const b = model === 'exponential' ? p[1] : p[2];
+    const sb = model === 'exponential' ? se[1] : se[2];
+    if (!b) return [];
+    const tau = -1 / b;
+    return [
+      { name: 'τ = −1/b', value: tau, stderr: sb / (b * b) },
+      { name: b < 0 ? 't½' : 't×2', value: Math.LN2 / Math.abs(b), stderr: (Math.LN2 * sb) / (b * b) },
+    ];
+  }
+  return [];
 }

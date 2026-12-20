@@ -36,12 +36,39 @@ export function systemFontFiles(): string[] {
 }
 
 const fontCache = new Map<string, TrueTypeFont | null>();
+/** Weight word of a face name, e.g. "Bold" in "Arial Bold" or "黑體" in "宋體-簡 黑體". */
+const weightOf = (name: string) => name.trim().split(/\s+/).pop() ?? '';
+const HEAVY = /^(bold|black|heavy|medium|semibold|demibold|粗體|粗体|黑體|黑体|中黑)$/i;
+const REGULAR = /^(regular|light|book|標準體|标准体|細體|细体|常規體|常规体)$/i;
+
 function loadFont([path, index]: Cand): TrueTypeFont | null {
   const key = `${path}#${index}`;
   if (fontCache.has(key)) return fontCache.get(key)!;
   let f: TrueTypeFont | null = null;
   try {
-    if (existsSync(path)) f = new TrueTypeFont(new Uint8Array(readFileSync(path)), index);
+    if (existsSync(path)) {
+      const bytes = new Uint8Array(readFileSync(path));
+      f = new TrueTypeFont(bytes, index);
+      // In a collection (.ttc), use a regular face rather than bold or black
+      if (/\.ttc$/i.test(path) && HEAVY.test(weightOf(f.fullName))) {
+        let fallback: TrueTypeFont | null = null;
+        for (let i = 0; i < 16; i++) {
+          let g: TrueTypeFont;
+          try {
+            g = new TrueTypeFont(bytes, i);
+          } catch {
+            break;
+          }
+          if (REGULAR.test(weightOf(g.fullName))) {
+            f = g;
+            fallback = null;
+            break;
+          }
+          if (!fallback && !HEAVY.test(weightOf(g.fullName))) fallback = g;
+        }
+        if (fallback) f = fallback;
+      }
+    }
   } catch {
     f = null;
   }
