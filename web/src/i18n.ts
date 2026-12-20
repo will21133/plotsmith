@@ -132,7 +132,7 @@ const en = {
   'marker.none': 'None',
   // Sheet
   column: 'Column',
-  columns: 'Columns',
+  columns: 'columns',
   name: 'Name',
   unit: 'Unit',
   addColumn: 'Add column',

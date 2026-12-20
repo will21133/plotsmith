@@ -1,7 +1,7 @@
 // Spreadsheet-style data editor. Virtualised rows; keyboard editing; copy and paste with Excel.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
-import { newId, num, rowCount, type Cell, type Sheet } from '../../core/model.ts';
+import { isTextColumn, newId, rowCount, type Cell, type Sheet } from '../../core/model.ts';
 import { columnLetter, splitDelimited } from '../../core/table.ts';
 import { t } from './i18n.ts';
 
@@ -276,7 +276,7 @@ export function Grid({
         <div className="grid-head" style={{ width: NUM_W + (shownCols + 1) * COL_W }}>
           <div className="grid-corner" style={{ width: NUM_W }} />
           {sheet.columns.map((c, i) => {
-            const isText = c.values.some((v) => v !== null && num(v) === null);
+            const isText = isTextColumn(c);
             return (
               <div
                 key={c.id}
