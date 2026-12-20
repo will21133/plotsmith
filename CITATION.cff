@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use Plotsmith in your work, please cite it as below."
+title: "Plotsmith: open-source scientific plotting and curve fitting with an MCP server"
+type: software
+authors:
+  - alias: will21133
+repository-code: "https://github.com/will21133/plotsmith"
+url: "https://github.com/will21133/plotsmith"
+license: GPL-3.0-or-later
+version: 0.1.0
+date-released: 2026-12-20
+keywords:
+  - scientific plotting
+  - curve fitting
+  - data visualization
+  - publication figures
+  - Model Context Protocol
+  - Origin alternative

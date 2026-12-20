@@ -1,0 +1,518 @@
+// Plotsmith MCP server. Lets AI assistants (Claude, Cursor, …) import data, make
+// figures, fit curves and export publication-ready files. It works on the same
+// project folder as the desktop app, so the user sees every change live and can
+// keep editing by hand.
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { z } from 'zod';
+import { readFileSync, statSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
+import { resolve, extname, basename, dirname, isAbsolute, join } from 'node:path';
+import { homedir } from 'node:os';
+import {
+  APP_VERSION,
+  FIT_MODELS,
+  LEGEND_POSITIONS,
+  MARKERS,
+  PALETTES,
+  SERIES_KINDS,
+  SIZE_PRESETS,
+  UserError,
+  emptyProject,
+  findColumn,
+  findFigure,
+  findSheet,
+  newId,
+  num,
+  type Project,
+} from '../core/model.ts';
+import { parseTable, sheetFromColumns, sheetFromTable } from '../core/table.ts';
+import { describeFigure, describeSheet, makeSeries, patchFigure, patchSeries, projectOutline, quickFigure, uniqueName, type SeriesSpec } from '../core/ops.ts';
+import { fitModel, MODEL_INFO } from '../core/fit.ts';
+import { exampleProject } from '../core/examples.ts';
+import { figureSchema } from '../core/model.ts';
+import { renderFigure } from '../core/render.ts';
+import { Store } from '../app/store.ts';
+import { exportFigure, type ExportFormat } from '../app/export.ts';
+
+const MAX_IMPORT = 50 * 1024 * 1024;
+
+export function createMcpServer(store: Store): McpServer {
+  const server = new McpServer(
+    { name: 'plotsmith', version: APP_VERSION },
+    {
+      instructions:
+        'Plotsmith makes publication-quality scientific figures. Typical flow: create_project → import_data (CSV/TSV file or inline columns) → create_figure → render_figure to look at it → adjust with update_figure / update_series → fit_curve if needed → export_figure (PDF/SVG for journals, PNG at 300–600 dpi). Sizes are in millimetres, fonts in points. Labels support x^2, x^{-1}, H_2O markup. The user sees every change in the Plotsmith app.',
+    },
+  );
+
+  const ok = (data: unknown) => ({ content: [{ type: 'text' as const, text: typeof data === 'string' ? data : JSON.stringify(data, null, 2) }] });
+  const fail = (e: unknown) => ({
+    isError: true,
+    content: [{ type: 'text' as const, text: e instanceof UserError ? e.message : `Unexpected error: ${(e as Error)?.message ?? e}` }],
+  });
+  const wrap =
+    <A,>(fn: (a: A) => Promise<unknown> | unknown) =>
+    async (a: A) => {
+      try {
+        const r = await fn(a);
+        if (r && typeof r === 'object' && 'content' in (r as any)) return r as any;
+        return ok(r);
+      } catch (e) {
+        return fail(e);
+      }
+    };
+
+  /** Read, change and save a project in one step. */
+  const edit = <T,>(id: string, fn: (p: Project) => { project: Project; result: T }): T => {
+    const p = store.read(id);
+    const { project, result } = fn(p);
+    store.write(id, project);
+    return result;
+  };
+
+  const exportRoot = () => process.env.PLOTSMITH_EXPORT_DIR || join(homedir(), 'Downloads');
+
+  // ---------- Shared schemas ----------
+  const pid = z.string().describe('Project id from list_projects or create_project');
+  const sheetRef = z.string().describe('Sheet name or id');
+  const figRef = z.string().describe('Figure name or id');
+  const fitSpec = z
+    .object({
+      model: z.enum(FIT_MODELS).describe(Object.entries(MODEL_INFO).map(([k, v]) => `${k}: ${v.formula(2)}`).join('; ')),
+      degree: z.number().int().min(2).max(6).optional().describe('Polynomial degree (2–6)'),
+      show_equation: z.boolean().optional().describe('Show the fitted equation and R² in the legend (default true)'),
+    })
+    .describe('Curve fit drawn over the series');
+  const seriesSpec = z.object({
+    kind: z.enum(SERIES_KINDS).describe('scatter, line, linesymbol (line with markers), bar, histogram (of y values) or box (box plot of y values)'),
+    x: z.string().nullable().optional().describe('X column name. Text columns give category axes (bars). Omit for row numbers, histograms and box plots.'),
+    y: z.string().describe('Y column name'),
+    y_error: z.string().nullable().optional().describe('Column with ± error (SD, SEM …) drawn as error bars'),
+    x_error: z.string().nullable().optional().describe('Column with horizontal ± error'),
+    label: z.string().optional().describe('Legend label (default: the y column name)'),
+    color: z.string().regex(/^#[0-9a-fA-F]{6}$/).nullable().optional().describe('Colour as #RRGGBB; omit to use the palette'),
+    marker: z.enum(MARKERS).optional(),
+    marker_size: z.number().min(0.5).max(30).optional().describe('Marker size in points (default 4)'),
+    line_width: z.number().min(0.1).max(10).optional().describe('Line width in points (default 1)'),
+    line_style: z.enum(['solid', 'dash', 'dot']).optional(),
+    filled: z.boolean().optional().describe('Filled (true) or hollow (false) markers'),
+    bins: z.number().int().min(1).max(500).nullable().optional().describe('Histogram bin count; omit for automatic'),
+    fit: fitSpec.nullable().optional(),
+  });
+  const axisSpec = z
+    .object({
+      label: z.string().optional().describe('Axis title; markup like "Time (s)", "Area (m^2)", "k_{on}"'),
+      scale: z.enum(['linear', 'log']).optional(),
+      min: z.number().nullable().optional().describe('Lower bound; null for automatic'),
+      max: z.number().nullable().optional().describe('Upper bound; null for automatic'),
+      grid: z.boolean().optional().describe('Light grid lines at major ticks'),
+      minor_ticks: z.boolean().optional(),
+    })
+    .optional();
+  const style = {
+    name: z.string().optional().describe('Figure name (shown in the app and used as the file name)'),
+    title: z.string().optional().describe('Title above the plot; usually left empty for journal figures'),
+    preset: z.enum(SIZE_PRESETS.map((p) => p.id) as [string, ...string[]]).optional().describe(SIZE_PRESETS.map((p) => `${p.id}: ${p.width}×${p.height} mm`).join('; ')),
+    width_mm: z.number().min(20).max(600).optional(),
+    height_mm: z.number().min(20).max(600).optional(),
+    font_family: z.enum(['sans', 'serif']).optional().describe('sans = Arial/Helvetica, serif = Times'),
+    font_size: z.number().min(4).max(36).optional().describe('Base font size in points (journals: 7–9)'),
+    axis_width: z.number().min(0.1).max(5).optional().describe('Axis line width in points'),
+    palette: z.enum(PALETTES).optional().describe('okabe-ito (colour-blind safe, default), tab10, viridis, grayscale'),
+    legend: z.enum(LEGEND_POSITIONS).optional(),
+    frame: z.enum(['box', 'open']).optional().describe('open = left and bottom axes only; box = closed frame'),
+    ticks: z.enum(['out', 'in']).optional(),
+    x_axis: axisSpec,
+    y_axis: axisSpec,
+  };
+  type Style = { [K in keyof typeof style]?: any };
+  const stylePatch = (s: Style) => {
+    const patch: Record<string, unknown> = {};
+    if (s.name !== undefined) patch.name = s.name;
+    if (s.title !== undefined) patch.title = s.title;
+    if (s.preset) {
+      const pr = SIZE_PRESETS.find((x) => x.id === s.preset)!;
+      patch.width = pr.width;
+      patch.height = pr.height;
+    }
+    if (s.width_mm !== undefined) patch.width = s.width_mm;
+    if (s.height_mm !== undefined) patch.height = s.height_mm;
+    if (s.font_family !== undefined) patch.fontFamily = s.font_family;
+    if (s.font_size !== undefined) patch.fontSize = s.font_size;
+    if (s.axis_width !== undefined) patch.axisWidth = s.axis_width;
+    if (s.palette !== undefined) patch.palette = s.palette;
+    if (s.legend !== undefined) patch.legend = s.legend;
+    if (s.frame !== undefined) patch.frame = s.frame;
+    if (s.ticks !== undefined) patch.ticks = s.ticks;
+    for (const [k, a] of [['x', s.x_axis], ['y', s.y_axis]] as const) {
+      if (!a) continue;
+      const ax: Record<string, unknown> = {};
+      if (a.label !== undefined) ax.label = a.label;
+      if (a.scale !== undefined) ax.scale = a.scale;
+      if (a.min !== undefined) ax.min = a.min;
+      if (a.max !== undefined) ax.max = a.max;
+      if (a.grid !== undefined) ax.grid = a.grid;
+      if (a.minor_ticks !== undefined) ax.minorTicks = a.minor_ticks;
+      patch[k] = ax;
+    }
+    return patch;
+  };
+  const seriesPatch = (s: Partial<SeriesSpec>) => {
+    const out: Record<string, unknown> = {};
+    if (s.label !== undefined) out.label = s.label;
+    if (s.color !== undefined) out.color = s.color;
+    if (s.marker !== undefined) out.marker = s.marker;
+    if (s.marker_size !== undefined) out.markerSize = s.marker_size;
+    if (s.line_width !== undefined) out.lineWidth = s.line_width;
+    if (s.line_style !== undefined) out.lineStyle = s.line_style;
+    if (s.filled !== undefined) out.filled = s.filled;
+    if (s.bins !== undefined) out.bins = s.bins;
+    if (s.kind !== undefined) out.kind = s.kind;
+    if (s.fit !== undefined) out.fit = s.fit ? { model: s.fit.model, degree: s.fit.degree ?? 2, showEquation: s.fit.show_equation ?? true } : null;
+    return out;
+  };
+  const figureResult = (p: Project, ref: string) => {
+    const f = findFigure(p, ref);
+    const scene = renderFigure(p, f);
+    return {
+      figure: { id: f.id, name: f.name, size_mm: [f.width, f.height], series: f.series.map((s) => ({ id: s.id, kind: s.kind, label: s.label })) },
+      fits: scene.fits.map((x) => fitSummary(x.result, x.label)),
+      warnings: scene.warnings.map((w) => w.en),
+      next: 'Call render_figure to look at it, or export_figure to save it.',
+    };
+  };
+
+  // ---------- Tools ----------
+
+  server.registerTool(
+    'list_projects',
+    { title: 'List projects', description: 'List Plotsmith projects, most recently changed first.', inputSchema: {}, annotations: { readOnlyHint: true } },
+    wrap(() => store.list().map((p) => ({ id: p.id, name: p.name, sheets: p.sheets, figures: p.figures, modified: new Date(p.modified).toISOString() }))),
+  );
+
+  server.registerTool(
+    'create_project',
+    {
+      title: 'Create project',
+      description: 'Create a new project. Set example=true to get a project with sample data and five finished figures (scatter with linear fit, line plot, grouped bars, histogram, box plot).',
+      inputSchema: { name: z.string().max(200).describe('Project name'), example: z.boolean().optional() },
+    },
+    wrap(({ name, example }: { name: string; example?: boolean }) => {
+      const p = example ? { ...exampleProject('en'), name } : emptyProject(name);
+      const id = store.create(p);
+      return { id, ...projectOutline(p) };
+    }),
+  );
+
+  server.registerTool(
+    'get_project',
+    { title: 'Get project', description: 'Sheets (with column names) and figures in a project.', inputSchema: { project_id: pid }, annotations: { readOnlyHint: true } },
+    wrap(({ project_id }: { project_id: string }) => ({ id: project_id, ...projectOutline(store.read(project_id)) })),
+  );
+
+  server.registerTool(
+    'import_data',
+    {
+      title: 'Import data',
+      description:
+        'Add a sheet from a CSV, TSV or whitespace-separated text file (give an absolute path) or from text you pass directly. The delimiter, header row and units in headers like "Time (s)" are detected automatically.',
+      inputSchema: {
+        project_id: pid,
+        path: z.string().optional().describe('Absolute path to a .csv, .tsv, .txt or .dat file'),
+        text: z.string().optional().describe('The table as text, if not reading a file'),
+        sheet_name: z.string().optional().describe('Name for the new sheet (default: file name)'),
+        has_header: z.boolean().optional().describe('Override header detection'),
+      },
+    },
+    wrap(({ project_id, path, text, sheet_name, has_header }: { project_id: string; path?: string; text?: string; sheet_name?: string; has_header?: boolean }) => {
+      let src = text;
+      let name = sheet_name;
+      if (path) {
+        const p = isAbsolute(path) ? path : resolve(path);
+        if (!['.csv', '.tsv', '.txt', '.dat', '.tab'].includes(extname(p).toLowerCase())) throw new UserError('Only .csv, .tsv, .txt, .dat and .tab files can be imported. Save Excel sheets as CSV first.');
+        let st;
+        try {
+          st = statSync(p);
+        } catch {
+          throw new UserError(`File not found: ${p}`);
+        }
+        if (st.size > MAX_IMPORT) throw new UserError('The file is larger than 50 MB.');
+        src = readFileSync(p, 'utf8');
+        name ??= basename(p, extname(p));
+      }
+      if (src === undefined) throw new UserError('Give either path or text.');
+      const t = parseTable(src, { header: has_header });
+      return edit(project_id, (p) => {
+        const sheet = sheetFromTable(uniqueName(p.sheets.map((s) => s.name), (name || 'Data').slice(0, 200)), t);
+        return { project: { ...p, sheets: [...p.sheets, sheet] }, result: { ...describeSheet(sheet), detected: { delimiter: JSON.stringify(t.delimiter), header: t.hasHeader } } };
+      });
+    }),
+  );
+
+  server.registerTool(
+    'add_sheet',
+    {
+      title: 'Add sheet from columns',
+      description: 'Add a sheet from column arrays, e.g. data you computed or read from a paper. Columns may differ in length.',
+      inputSchema: {
+        project_id: pid,
+        name: z.string().max(200),
+        columns: z
+          .array(z.object({ name: z.string().max(200), unit: z.string().max(100).optional(), values: z.array(z.union([z.number(), z.string(), z.null()])).max(200000) }))
+          .min(1)
+          .max(500),
+      },
+    },
+    wrap(({ project_id, name, columns }: { project_id: string; name: string; columns: { name: string; unit?: string; values: (number | string | null)[] }[] }) =>
+      edit(project_id, (p) => {
+        const sheet = sheetFromColumns(uniqueName(p.sheets.map((s) => s.name), name), columns);
+        return { project: { ...p, sheets: [...p.sheets, sheet] }, result: describeSheet(sheet) };
+      }),
+    ),
+  );
+
+  server.registerTool(
+    'describe_sheet',
+    {
+      title: 'Describe sheet',
+      description: 'Column names, units, types and summary statistics (n, mean, SD, min, median, max). Optionally returns rows.',
+      inputSchema: { project_id: pid, sheet: sheetRef, rows: z.number().int().min(0).max(2000).optional().describe('Also return the first N rows') },
+      annotations: { readOnlyHint: true },
+    },
+    wrap(({ project_id, sheet, rows }: { project_id: string; sheet: string; rows?: number }) => {
+      const s = findSheet(store.read(project_id), sheet);
+      const d: any = describeSheet(s);
+      if (rows) {
+        d.data = [];
+        for (let i = 0; i < Math.min(rows, d.rows); i++) d.data.push(Object.fromEntries(s.columns.map((c) => [c.name, c.values[i] ?? null])));
+      }
+      return d;
+    }),
+  );
+
+  server.registerTool(
+    'create_figure',
+    {
+      title: 'Create figure',
+      description:
+        'Create a figure from one sheet. Give series explicitly, or give columns + kind for a quick plot (first column = x, the rest = y; a column named SD/SE/error after a y column becomes its error bars). Defaults are journal-ready: 85×65 mm single column, Arial 8 pt, colour-blind-safe palette.',
+      inputSchema: {
+        project_id: pid,
+        sheet: sheetRef,
+        series: z.array(seriesSpec).max(50).optional(),
+        kind: z.enum(SERIES_KINDS).optional().describe('For a quick plot from columns'),
+        columns: z.array(z.string()).optional().describe('For a quick plot: column names, x first'),
+        ...style,
+      },
+    },
+    wrap((a: { project_id: string; sheet: string; series?: SeriesSpec[]; kind?: any; columns?: string[] } & Style) =>
+      edit(a.project_id, (p) => {
+        const sheet = findSheet(p, a.sheet);
+        let fig;
+        if (a.series?.length) {
+          fig = figureSchema.parse({ id: newId('fig'), name: uniqueName(p.figures.map((f) => f.name), a.name || sheet.name), series: a.series.map((s) => makeSeries(sheet, s)) });
+        } else if (a.kind) {
+          fig = quickFigure(p, sheet, a.kind, (a.columns ?? []).map((c) => findColumn(sheet, c).id), a.name ? uniqueName(p.figures.map((f) => f.name), a.name) : undefined);
+        } else throw new UserError('Give series, or kind (and optionally columns) for a quick plot.');
+        fig = patchFigure(fig, stylePatch(a));
+        const next = { ...p, figures: [...p.figures, fig] };
+        return { project: next, result: figureResult(next, fig.id) };
+      }),
+    ),
+  );
+
+  server.registerTool(
+    'update_figure',
+    {
+      title: 'Update figure',
+      description: 'Change size, fonts, axes (labels, log scale, limits, grid), legend, palette, frame or title. Only the fields you give change.',
+      inputSchema: { project_id: pid, figure: figRef, ...style },
+    },
+    wrap((a: { project_id: string; figure: string } & Style) =>
+      edit(a.project_id, (p) => {
+        const f = findFigure(p, a.figure);
+        const nf = patchFigure(f, stylePatch(a));
+        const next = { ...p, figures: p.figures.map((x) => (x.id === f.id ? nf : x)) };
+        return { project: next, result: figureResult(next, f.id) };
+      }),
+    ),
+  );
+
+  server.registerTool(
+    'add_series',
+    {
+      title: 'Add series',
+      description: 'Add a data series to a figure. The sheet can differ from the other series.',
+      inputSchema: { project_id: pid, figure: figRef, sheet: sheetRef, series: seriesSpec },
+    },
+    wrap(({ project_id, figure, sheet, series }: { project_id: string; figure: string; sheet: string; series: SeriesSpec }) =>
+      edit(project_id, (p) => {
+        const f = findFigure(p, figure);
+        const s = makeSeries(findSheet(p, sheet), series);
+        const next = { ...p, figures: p.figures.map((x) => (x.id === f.id ? { ...x, series: [...x.series, s] } : x)) };
+        return { project: next, result: figureResult(next, f.id) };
+      }),
+    ),
+  );
+
+  const findSeries = (p: Project, figure: string, ref: string) => {
+    const f = findFigure(p, figure);
+    const i = /^\d+$/.test(ref) ? Number(ref) - 1 : f.series.findIndex((s) => s.id === ref || s.label === ref);
+    const byCol = i >= 0 ? i : f.series.findIndex((s) => p.sheets.find((sh) => sh.id === s.sheetId)?.columns.find((c) => c.id === s.y)?.name === ref);
+    if (byCol < 0 || !f.series[byCol]) throw new UserError(`No series "${ref}" in figure "${f.name}". Use a 1-based index, an id, a label or the y column name.`);
+    return { f, s: f.series[byCol] };
+  };
+
+  server.registerTool(
+    'update_series',
+    {
+      title: 'Update series',
+      description: 'Change how a series looks (kind, colour, marker, line, label, bins) or add/remove its curve fit (fit: null removes it).',
+      inputSchema: {
+        project_id: pid,
+        figure: figRef,
+        series: z.string().describe('1-based index, series id, label or y column name'),
+        changes: seriesSpec.partial().omit({ x: true, y: true, y_error: true, x_error: true }),
+      },
+    },
+    wrap(({ project_id, figure, series, changes }: { project_id: string; figure: string; series: string; changes: Partial<SeriesSpec> }) =>
+      edit(project_id, (p) => {
+        const { f, s } = findSeries(p, figure, series);
+        const ns = patchSeries(s, seriesPatch(changes));
+        const next = { ...p, figures: p.figures.map((x) => (x.id === f.id ? { ...x, series: x.series.map((y) => (y.id === s.id ? ns : y)) } : x)) };
+        return { project: next, result: figureResult(next, f.id) };
+      }),
+    ),
+  );
+
+  server.registerTool(
+    'remove_series',
+    {
+      title: 'Remove series',
+      description: 'Remove a series from a figure.',
+      inputSchema: { project_id: pid, figure: figRef, series: z.string().describe('1-based index, series id, label or y column name') },
+      annotations: { destructiveHint: true },
+    },
+    wrap(({ project_id, figure, series }: { project_id: string; figure: string; series: string }) =>
+      edit(project_id, (p) => {
+        const { f, s } = findSeries(p, figure, series);
+        const next = { ...p, figures: p.figures.map((x) => (x.id === f.id ? { ...x, series: x.series.filter((y) => y.id !== s.id) } : x)) };
+        return { project: next, result: figureResult(next, f.id) };
+      }),
+    ),
+  );
+
+  server.registerTool(
+    'delete_figure',
+    { title: 'Delete figure', description: 'Delete a figure (its data stays in the sheet).', inputSchema: { project_id: pid, figure: figRef }, annotations: { destructiveHint: true } },
+    wrap(({ project_id, figure }: { project_id: string; figure: string }) =>
+      edit(project_id, (p) => {
+        const f = findFigure(p, figure);
+        return { project: { ...p, figures: p.figures.filter((x) => x.id !== f.id) }, result: { deleted: f.name } };
+      }),
+    ),
+  );
+
+  server.registerTool(
+    'get_figure',
+    { title: 'Get figure settings', description: 'All settings of a figure, including series and the columns they use.', inputSchema: { project_id: pid, figure: figRef }, annotations: { readOnlyHint: true } },
+    wrap(({ project_id, figure }: { project_id: string; figure: string }) => describeFigure(store.read(project_id), figure)),
+  );
+
+  server.registerTool(
+    'fit_curve',
+    {
+      title: 'Fit curve',
+      description:
+        'Least-squares fit of y against x: linear, polynomial (degree 2–6), exponential, power, logarithmic or Gaussian. Returns parameters with standard errors, R², adjusted R² and residual SD. Accuracy is verified against NIST StRD reference datasets. To draw the fit, use update_series with fit.',
+      inputSchema: { project_id: pid, sheet: sheetRef, x: z.string().describe('X column'), y: z.string().describe('Y column'), model: z.enum(FIT_MODELS), degree: z.number().int().min(2).max(6).optional() },
+      annotations: { readOnlyHint: true },
+    },
+    wrap(({ project_id, sheet, x, y, model, degree }: { project_id: string; sheet: string; x: string; y: string; model: any; degree?: number }) => {
+      const s = findSheet(store.read(project_id), sheet);
+      const cx = findColumn(s, x);
+      const cy = findColumn(s, y);
+      const xs: number[] = [];
+      const ys: number[] = [];
+      for (let i = 0; i < Math.max(cx.values.length, cy.values.length); i++) {
+        const a = num(cx.values[i]);
+        const b = num(cy.values[i]);
+        if (a !== null && b !== null) {
+          xs.push(a);
+          ys.push(b);
+        }
+      }
+      return fitSummary(fitModel(model, xs, ys, degree ?? 2), `${cy.name} vs ${cx.name}`);
+    }),
+  );
+
+  server.registerTool(
+    'render_figure',
+    {
+      title: 'Look at figure',
+      description: 'Render a figure as a PNG image so you can check it visually, with any warnings (e.g. points hidden on a log axis).',
+      inputSchema: { project_id: pid, figure: figRef, dpi: z.number().min(50).max(300).optional().describe('Default 150') },
+      annotations: { readOnlyHint: true },
+    },
+    wrap(({ project_id, figure, dpi }: { project_id: string; figure: string; dpi?: number }) => {
+      const p = store.read(project_id);
+      const r = exportFigure(p, figure, 'png', { dpi: dpi ?? 150 });
+      const f = findFigure(p, figure);
+      return {
+        content: [
+          { type: 'image' as const, data: (r.data as Buffer).toString('base64'), mimeType: 'image/png' },
+          { type: 'text' as const, text: JSON.stringify({ figure: f.name, size_mm: [f.width, f.height], warnings: r.warnings.map((w) => w.en) }) },
+        ],
+      };
+    }),
+  );
+
+  server.registerTool(
+    'export_figure',
+    {
+      title: 'Export figure',
+      description: 'Save a figure as PDF (vector, best for journals), SVG (vector, editable in Illustrator/Inkscape) or PNG (raster). Relative paths go to the Downloads folder.',
+      inputSchema: {
+        project_id: pid,
+        figure: figRef,
+        path: z.string().describe('Output file, e.g. /Users/me/paper/fig1.pdf. The extension picks the format unless format is given.'),
+        format: z.enum(['pdf', 'svg', 'png']).optional(),
+        dpi: z.number().min(72).max(1200).optional().describe('PNG resolution (default 300)'),
+        overwrite: z.boolean().optional(),
+      },
+    },
+    wrap(({ project_id, figure, path, format, dpi, overwrite }: { project_id: string; figure: string; path: string; format?: ExportFormat; dpi?: number; overwrite?: boolean }) => {
+      const p = store.read(project_id);
+      let out = isAbsolute(path) ? resolve(path) : resolve(exportRoot(), path);
+      const ext = extname(out).slice(1).toLowerCase();
+      const fmt = (format ?? (['pdf', 'svg', 'png'].includes(ext) ? ext : 'pdf')) as ExportFormat;
+      if (ext !== fmt) out = `${out}.${fmt}`;
+      if (existsSync(out) && !overwrite) throw new UserError(`File exists: ${out}. Set overwrite=true to replace it.`);
+      const r = exportFigure(p, figure, fmt, { dpi });
+      try {
+        mkdirSync(dirname(out), { recursive: true });
+        writeFileSync(out, r.data);
+      } catch (e: any) {
+        throw new UserError(`Cannot write ${out} (${e?.code ?? e?.message}).`);
+      }
+      return { saved: out, format: fmt, bytes: statSync(out).size, warnings: r.warnings.map((w) => w.en) };
+    }),
+  );
+
+  return server;
+}
+
+function fitSummary(r: import('../core/fit.ts').FitResult, label: string) {
+  const sig = (v: number) => Number(v.toPrecision(8));
+  return {
+    series: label,
+    model: r.model,
+    formula: r.formula,
+    equation: r.equation.replace(/\^\{?(−?[\d.]+)\}?/g, '^$1'),
+    parameters: Object.fromEntries(r.names.map((n, i) => [n, { value: sig(r.params[i]), std_error: sig(r.stderr[i]) }])),
+    r_squared: sig(r.r2),
+    adj_r_squared: sig(r.adjR2),
+    residual_sd: sig(r.sigma),
+    n: r.n,
+    dof: r.dof,
+  };
+}

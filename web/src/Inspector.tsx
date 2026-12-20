@@ -1,0 +1,367 @@
+// Property panel for a figure: layout, axes, series and fit results.
+import { ArrowDown, ArrowUp, Copy, Plus, Trash2 } from 'lucide-react';
+import {
+  FIT_MODELS,
+  LEGEND_POSITIONS,
+  MARKERS,
+  PALETTES,
+  SERIES_KINDS,
+  SIZE_PRESETS,
+  isTextColumn,
+  type Axis,
+  type Figure,
+  type FitModel,
+  type Project,
+  type Series,
+} from '../../core/model.ts';
+import { makeSeries } from '../../core/ops.ts';
+import { MODEL_INFO, fmtNum, type FitResult } from '../../core/fit.ts';
+import { paletteColors } from '../../core/render.ts';
+import type { Scene } from '../../core/scene.ts';
+import { columnHeader } from '../../core/table.ts';
+import { t, useLang, type Key } from './i18n.ts';
+import { Check, ColorInput, NumberInput, Row, Section, Segmented, Select, TextInput, toast } from './ui.tsx';
+
+type Update = (fn: (f: Figure) => Figure, key?: string) => void;
+
+export function Inspector({ project, figure, scene, update }: { project: Project; figure: Figure; scene: Scene | null; update: Update }) {
+  const lang = useLang();
+  const set = <K extends keyof Figure>(k: K, v: Figure[K]) => update((f) => ({ ...f, [k]: v }), `fig.${String(k)}`);
+  const preset = SIZE_PRESETS.find((p) => p.width === figure.width && p.height === figure.height)?.id ?? 'custom';
+  const colors = paletteColors(figure.palette, Math.max(1, figure.series.length));
+
+  return (
+    <div className="inspector" key={figure.id}>
+      <Section title={t('layout')} id="sec-layout">
+        <Row label={t('size')}>
+          <Select
+            value={preset}
+            options={[...SIZE_PRESETS.map((p) => ({ value: p.id as string, label: `${lang === 'zh' ? p.zh : p.en} · ${p.width}×${p.height}` })), { value: 'custom', label: t('custom') }]}
+            onChange={(v) => {
+              const p = SIZE_PRESETS.find((x) => x.id === v);
+              if (p) update((f) => ({ ...f, width: p.width, height: p.height }));
+            }}
+          />
+        </Row>
+        <div className="pair">
+          <Row label={t('width')}>
+            <NumberInput value={figure.width} min={20} max={600} step={1} suffix="mm" onChange={(v) => set('width', v ?? figure.width)} />
+          </Row>
+          <Row label={t('height')}>
+            <NumberInput value={figure.height} min={20} max={600} step={1} suffix="mm" onChange={(v) => set('height', v ?? figure.height)} />
+          </Row>
+        </div>
+        <Row label={t('font')}>
+          <Segmented value={figure.fontFamily} options={[{ value: 'sans', label: 'Arial' }, { value: 'serif', label: 'Times' }]} onChange={(v) => set('fontFamily', v)} />
+        </Row>
+        <div className="pair">
+          <Row label={t('fontSize')}>
+            <NumberInput value={figure.fontSize} min={4} max={36} step={0.5} suffix="pt" onChange={(v) => set('fontSize', v ?? figure.fontSize)} />
+          </Row>
+          <Row label={t('axisWidth')}>
+            <NumberInput value={figure.axisWidth} min={0.1} max={5} step={0.25} suffix="pt" onChange={(v) => set('axisWidth', v ?? figure.axisWidth)} />
+          </Row>
+        </div>
+        <Row label={t('palette')}>
+          <Select value={figure.palette} options={PALETTES.map((p) => ({ value: p, label: t(`palette.${p}` as Key) }))} onChange={(v) => set('palette', v)} />
+        </Row>
+        <Row label={t('legend')}>
+          <Select value={figure.legend} options={LEGEND_POSITIONS.map((p) => ({ value: p, label: t(`legend.${p}` as Key) }))} onChange={(v) => set('legend', v)} />
+        </Row>
+        <div className="pair">
+          <Row label={t('frame')}>
+            <Segmented value={figure.frame} options={[{ value: 'open', label: t('frameOpen') }, { value: 'box', label: t('frameBox') }]} onChange={(v) => set('frame', v)} />
+          </Row>
+          <Row label={t('ticks')}>
+            <Segmented value={figure.ticks} options={[{ value: 'out', label: t('ticksOut') }, { value: 'in', label: t('ticksIn') }]} onChange={(v) => set('ticks', v)} />
+          </Row>
+        </div>
+        <Row label={t('title')}>
+          <TextInput value={figure.title} onChange={(v) => set('title', v)} />
+        </Row>
+      </Section>
+
+      <AxisSection id="sec-x" title={t('xAxis')} axis={figure.x} onChange={(a) => update((f) => ({ ...f, x: a }), 'fig.x')} />
+      <AxisSection id="sec-y" title={t('yAxis')} axis={figure.y} onChange={(a) => update((f) => ({ ...f, y: a }), 'fig.y')} />
+
+      <Section
+        title={t('series')}
+        id="sec-series"
+        extra={
+          <button
+            type="button"
+            className="icon-btn"
+            title={t('addSeries')}
+            aria-label={t('addSeries')}
+            onClick={() => {
+              const sheet = project.sheets.find((s) => s.id === figure.series[figure.series.length - 1]?.sheetId) ?? project.sheets[0];
+              const y = sheet?.columns.find((c, i) => i > 0 && !isTextColumn(c) && !figure.series.some((s) => s.y === c.id)) ?? sheet?.columns.find((c) => !isTextColumn(c));
+              if (!sheet || !y) return toast(t('noNumeric'), 'error');
+              const prev = figure.series[figure.series.length - 1];
+              const s = makeSeries(sheet, { kind: prev?.kind ?? 'scatter', x: prev?.sheetId === sheet.id ? prev.x : sheet.columns[0]?.id !== y.id ? sheet.columns[0]?.id : null, y: y.id });
+              update((f) => ({ ...f, series: [...f.series, s] }));
+            }}
+          >
+            <Plus size={14} />
+          </button>
+        }
+      >
+        {figure.series.map((s, i) => (
+          <SeriesCard
+            key={s.id}
+            project={project}
+            series={s}
+            index={i}
+            count={figure.series.length}
+            autoColor={colors[i]}
+            onChange={(ns) => update((f) => ({ ...f, series: f.series.map((x) => (x.id === s.id ? ns : x)) }), `ser.${s.id}`)}
+            onMove={(d) =>
+              update((f) => {
+                const arr = f.series.slice();
+                const j = i + d;
+                if (j < 0 || j >= arr.length) return f;
+                [arr[i], arr[j]] = [arr[j], arr[i]];
+                return { ...f, series: arr };
+              })
+            }
+            onRemove={() => update((f) => ({ ...f, series: f.series.filter((x) => x.id !== s.id) }))}
+          />
+        ))}
+        {figure.series.length === 0 && <p className="muted small">{t('emptyFigure')}</p>}
+      </Section>
+
+      {scene && scene.fits.length > 0 && (
+        <Section title={t('fitResults')} id="sec-fits">
+          {scene.fits.map((f) => (
+            <FitTable key={f.seriesId} label={f.label} r={f.result} />
+          ))}
+        </Section>
+      )}
+    </div>
+  );
+}
+
+function AxisSection({ title, axis, onChange, id }: { title: string; axis: Axis; onChange: (a: Axis) => void; id: string }) {
+  const set = <K extends keyof Axis>(k: K, v: Axis[K]) => onChange({ ...axis, [k]: v });
+  return (
+    <Section title={title} id={id}>
+      <Row label={t('label')}>
+        <TextInput value={axis.label} placeholder={t('auto')} onChange={(v) => set('label', v)} />
+      </Row>
+      <Row label={t('scale')}>
+        <Segmented value={axis.scale} options={[{ value: 'linear', label: t('linear') }, { value: 'log', label: t('log') }]} onChange={(v) => set('scale', v)} />
+      </Row>
+      <div className="pair">
+        <Row label={t('min')}>
+          <NumberInput value={axis.min} nullable placeholder={t('auto')} onChange={(v) => set('min', v)} />
+        </Row>
+        <Row label={t('max')}>
+          <NumberInput value={axis.max} nullable placeholder={t('auto')} onChange={(v) => set('max', v)} />
+        </Row>
+      </div>
+      <div className="checks">
+        <Check label={t('grid')} checked={axis.grid} onChange={(v) => set('grid', v)} />
+        <Check label={t('minorTicks')} checked={axis.minorTicks} onChange={(v) => set('minorTicks', v)} />
+      </div>
+    </Section>
+  );
+}
+
+function SeriesCard({
+  project,
+  series: s,
+  index,
+  count,
+  autoColor,
+  onChange,
+  onMove,
+  onRemove,
+}: {
+  project: Project;
+  series: Series;
+  index: number;
+  count: number;
+  autoColor: string;
+  onChange: (s: Series) => void;
+  onMove: (d: 1 | -1) => void;
+  onRemove: () => void;
+}) {
+  const lang = useLang();
+  const sheet = project.sheets.find((x) => x.id === s.sheetId);
+  const set = <K extends keyof Series>(k: K, v: Series[K]) => onChange({ ...s, [k]: v });
+  const cols = sheet?.columns ?? [];
+  const numeric = cols.filter((c) => !isTextColumn(c));
+  const colOpts = (list: typeof cols) => list.map((c) => ({ value: c.id, label: columnHeader(c) }));
+  const yName = cols.find((c) => c.id === s.y)?.name ?? '';
+  const hasX = s.kind !== 'histogram' && s.kind !== 'box';
+  const hasMarker = s.kind === 'scatter' || s.kind === 'linesymbol';
+  const hasLine = s.kind === 'line' || s.kind === 'linesymbol';
+  const canFit = s.kind !== 'histogram' && s.kind !== 'box';
+  return (
+    <div className="card">
+      <div className="card-head">
+        <span className="swatch" style={{ background: s.color ?? autoColor }} />
+        <span className="card-title">{s.label || yName || `${t('series')} ${index + 1}`}</span>
+        <span className="spacer" />
+        <button type="button" className="icon-btn" disabled={index === 0} onClick={() => onMove(-1)} title={t('moveUp')} aria-label={t('moveUp')}>
+          <ArrowUp size={13} />
+        </button>
+        <button type="button" className="icon-btn" disabled={index === count - 1} onClick={() => onMove(1)} title={t('moveDown')} aria-label={t('moveDown')}>
+          <ArrowDown size={13} />
+        </button>
+        <button type="button" className="icon-btn" onClick={onRemove} title={t('remove')} aria-label={t('remove')}>
+          <Trash2 size={13} />
+        </button>
+      </div>
+      <Row label={t('type')}>
+        <Select value={s.kind} options={SERIES_KINDS.map((k) => ({ value: k, label: t(k) }))} onChange={(v) => set('kind', v)} />
+      </Row>
+      {project.sheets.length > 1 && (
+        <Row label={t('sheet')}>
+          <Select
+            value={s.sheetId}
+            options={project.sheets.map((x) => ({ value: x.id, label: x.name }))}
+            onChange={(id) => {
+              const sh = project.sheets.find((x) => x.id === id)!;
+              const byName = (cid: string | null) => {
+                const name = cols.find((c) => c.id === cid)?.name;
+                return sh.columns.find((c) => c.name === name)?.id ?? null;
+              };
+              const y = byName(s.y) ?? sh.columns.find((c) => !isTextColumn(c))?.id;
+              if (!y) return toast(t('noNumeric'), 'error');
+              onChange({ ...s, sheetId: id, x: byName(s.x), y, yErr: byName(s.yErr), xErr: byName(s.xErr) });
+            }}
+          />
+        </Row>
+      )}
+      {hasX && (
+        <Row label={t('xColumn')}>
+          <Select value={s.x ?? ''} options={[{ value: '', label: t('rowNumber') }, ...colOpts(cols)]} onChange={(v) => set('x', v || null)} />
+        </Row>
+      )}
+      <Row label={t('yColumn')}>
+        <Select value={s.y} options={colOpts(numeric.length ? numeric : cols)} onChange={(v) => set('y', v)} />
+      </Row>
+      {hasX && (
+        <Row label={t('yError')}>
+          <Select value={s.yErr ?? ''} options={[{ value: '', label: t('none') }, ...colOpts(numeric)]} onChange={(v) => set('yErr', v || null)} />
+        </Row>
+      )}
+      {hasMarker && (
+        <Row label={t('xError')}>
+          <Select value={s.xErr ?? ''} options={[{ value: '', label: t('none') }, ...colOpts(numeric)]} onChange={(v) => set('xErr', v || null)} />
+        </Row>
+      )}
+      <Row label={t('label')}>
+        <TextInput value={s.label} placeholder={yName} onChange={(v) => set('label', v)} />
+      </Row>
+      <Row label={t('color')}>
+        <ColorInput value={s.color} auto={autoColor} onChange={(v) => set('color', v)} />
+      </Row>
+      {hasMarker && (
+        <div className="pair">
+          <Row label={t('marker')}>
+            <Select value={s.marker} options={MARKERS.map((m) => ({ value: m, label: t(`marker.${m}` as Key) }))} onChange={(v) => set('marker', v)} />
+          </Row>
+          <Row label={t('markerSize')}>
+            <NumberInput value={s.markerSize} min={0.5} max={30} step={0.5} suffix="pt" onChange={(v) => set('markerSize', v ?? s.markerSize)} />
+          </Row>
+        </div>
+      )}
+      {hasMarker && <Check label={t('filled')} checked={s.filled} onChange={(v) => set('filled', v)} />}
+      <div className="pair">
+        <Row label={t('lineWidth')}>
+          <NumberInput value={s.lineWidth} min={0.1} max={10} step={0.25} suffix="pt" onChange={(v) => set('lineWidth', v ?? s.lineWidth)} />
+        </Row>
+        {hasLine && (
+          <Row label={t('lineStyle')}>
+            <Select value={s.lineStyle} options={(['solid', 'dash', 'dot'] as const).map((v) => ({ value: v, label: t(v) }))} onChange={(v) => set('lineStyle', v)} />
+          </Row>
+        )}
+        {s.kind === 'histogram' && (
+          <Row label={t('bins')}>
+            <NumberInput value={s.bins} nullable min={1} max={500} step={1} placeholder={t('auto')} onChange={(v) => set('bins', v === null ? null : Math.round(v))} />
+          </Row>
+        )}
+      </div>
+      {canFit && (
+        <>
+          <div className="pair">
+            <Row label={t('fit')}>
+              <Select
+                value={s.fit?.model ?? ''}
+                options={[{ value: '', label: t('none') }, ...FIT_MODELS.map((m) => ({ value: m, label: MODEL_INFO[m][lang] }))]}
+                onChange={(v) => set('fit', v ? { model: v as FitModel, degree: s.fit?.degree ?? 2, showEquation: s.fit?.showEquation ?? true } : null)}
+              />
+            </Row>
+            {s.fit?.model === 'polynomial' && (
+              <Row label={t('degree')}>
+                <NumberInput value={s.fit.degree} min={2} max={6} step={1} onChange={(v) => set('fit', { ...s.fit!, degree: Math.round(v ?? 2) })} />
+              </Row>
+            )}
+          </div>
+          {s.fit && <Check label={t('showEquation')} checked={s.fit.showEquation} onChange={(v) => set('fit', { ...s.fit!, showEquation: v })} />}
+        </>
+      )}
+    </div>
+  );
+}
+
+function FitTable({ label, r }: { label: string; r: FitResult }) {
+  const lang = useLang();
+  const text = [
+    `${label} — ${MODEL_INFO[r.model][lang]}: ${r.formula}`,
+    ...r.names.map((n, i) => `${n}\t${r.params[i]}\t± ${r.stderr[i]}`),
+    `R²\t${r.r2}`,
+    `Adj. R²\t${r.adjR2}`,
+    `n\t${r.n}`,
+  ].join('\n');
+  return (
+    <div className="fit">
+      <div className="fit-head">
+        <span className="card-title">{label}</span>
+        <span className="spacer" />
+        <button
+          type="button"
+          className="icon-btn"
+          title={t('copy')}
+          aria-label={t('copy')}
+          onClick={() => navigator.clipboard?.writeText(text).then(() => toast(t('copied')), () => {})}
+        >
+          <Copy size={13} />
+        </button>
+      </div>
+      <div className="fit-formula">{r.formula}</div>
+      <table className="fit-table">
+        <thead>
+          <tr>
+            <th>{t('parameter')}</th>
+            <th>{t('value')}</th>
+            <th>{t('stdError')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {r.names.map((n, i) => (
+            <tr key={n}>
+              <td>{n}</td>
+              <td>{fmtNum(r.params[i], 6).replace(/\^(−?\d+)/, '^$1')}</td>
+              <td>{fmtNum(r.stderr[i], 3)}</td>
+            </tr>
+          ))}
+          <tr className="sep">
+            <td>R²</td>
+            <td colSpan={2}>{r.r2.toFixed(6)}</td>
+          </tr>
+          <tr>
+            <td>Adj. R²</td>
+            <td colSpan={2}>{r.adjR2.toFixed(6)}</td>
+          </tr>
+          <tr>
+            <td>n</td>
+            <td colSpan={2}>{r.n}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  );
+}

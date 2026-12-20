@@ -1,0 +1,350 @@
+// Small form controls used across the interface.
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { ChevronRight, X } from 'lucide-react';
+import { t } from './i18n.ts';
+
+export function Row({ label, children, wide }: { label: string; children: ReactNode; wide?: boolean }) {
+  return (
+    <label className={`row${wide ? ' wide' : ''}`}>
+      <span className="row-label">{label}</span>
+      <span className="row-control">{children}</span>
+    </label>
+  );
+}
+
+export function Section({ title, children, open: initial = true, extra, id }: { title: string; children: ReactNode; open?: boolean; extra?: ReactNode; id?: string }) {
+  const [open, setOpen] = useState(initial);
+  return (
+    <section className="section" id={id}>
+      <header className="section-head" onClick={() => setOpen(!open)}>
+        <ChevronRight size={13} className={`caret${open ? ' open' : ''}`} aria-hidden />
+        <span className="section-title">{title}</span>
+        <span className="section-extra" onClick={(e) => e.stopPropagation()}>
+          {extra}
+        </span>
+      </header>
+      {open && <div className="section-body">{children}</div>}
+    </section>
+  );
+}
+
+/** Text input that commits on blur or Enter, so typing does not create an undo step per key. */
+export function TextInput({ value, onChange, placeholder, autoFocus, className }: { value: string; onChange: (v: string) => void; placeholder?: string; autoFocus?: boolean; className?: string }) {
+  const [v, setV] = useState(value);
+  const focused = useRef(false);
+  useEffect(() => {
+    if (!focused.current) setV(value);
+  }, [value]);
+  const commit = () => {
+    if (v !== value) onChange(v);
+  };
+  return (
+    <input
+      className={`input ${className ?? ''}`}
+      value={v}
+      placeholder={placeholder}
+      autoFocus={autoFocus}
+      spellCheck={false}
+      onFocus={() => (focused.current = true)}
+      onBlur={() => {
+        focused.current = false;
+        commit();
+      }}
+      onChange={(e) => setV(e.target.value)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+        if (e.key === 'Escape') {
+          setV(value);
+          setTimeout(() => (e.target as HTMLInputElement).blur());
+        }
+      }}
+    />
+  );
+}
+
+/** Number input; empty means null when `nullable`. Commits on blur or Enter. */
+export function NumberInput({
+  value,
+  onChange,
+  min,
+  max,
+  step,
+  nullable,
+  placeholder,
+  suffix,
+}: {
+  value: number | null;
+  onChange: (v: number | null) => void;
+  min?: number;
+  max?: number;
+  step?: number;
+  nullable?: boolean;
+  placeholder?: string;
+  suffix?: string;
+}) {
+  const show = (x: number | null) => (x === null ? '' : String(Number(x.toPrecision(10))));
+  const [v, setV] = useState(show(value));
+  const focused = useRef(false);
+  useEffect(() => {
+    if (!focused.current) setV(show(value));
+  }, [value]);
+  const commit = () => {
+    const s = v.trim().replace(',', '.').replace('−', '-');
+    if (s === '') {
+      if (nullable) {
+        if (value !== null) onChange(null);
+      } else setV(show(value));
+      return;
+    }
+    let n = Number(s);
+    if (!Number.isFinite(n)) {
+      setV(show(value));
+      return;
+    }
+    if (min !== undefined) n = Math.max(min, n);
+    if (max !== undefined) n = Math.min(max, n);
+    setV(show(n));
+    if (n !== value) onChange(n);
+  };
+  return (
+    <span className="num">
+      <input
+        className="input"
+        inputMode="decimal"
+        value={v}
+        placeholder={placeholder}
+        onFocus={() => (focused.current = true)}
+        onBlur={() => {
+          focused.current = false;
+          commit();
+        }}
+        onChange={(e) => setV(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+          if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && step) {
+            e.preventDefault();
+            const base = Number(v) || 0;
+            let n = Math.round((base + (e.key === 'ArrowUp' ? step : -step)) * 1e6) / 1e6;
+            if (min !== undefined) n = Math.max(min, n);
+            if (max !== undefined) n = Math.min(max, n);
+            setV(show(n));
+            onChange(n);
+          }
+        }}
+      />
+      {suffix && <span className="suffix">{suffix}</span>}
+    </span>
+  );
+}
+
+export function Select<T extends string>({ value, options, onChange }: { value: T; options: { value: T; label: string }[]; onChange: (v: T) => void }) {
+  return (
+    <select className="select" value={value} onChange={(e) => onChange(e.target.value as T)}>
+      {options.map((o) => (
+        <option key={o.value} value={o.value}>
+          {o.label}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+export function Check({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
+  return (
+    <label className="check">
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <span>{label}</span>
+    </label>
+  );
+}
+
+export function Segmented<T extends string>({ value, options, onChange }: { value: T; options: { value: T; label: string }[]; onChange: (v: T) => void }) {
+  return (
+    <span className="segmented" role="radiogroup">
+      {options.map((o) => (
+        <button key={o.value} type="button" role="radio" aria-checked={o.value === value} className={o.value === value ? 'on' : ''} onClick={() => onChange(o.value)}>
+          {o.label}
+        </button>
+      ))}
+    </span>
+  );
+}
+
+const SWATCHES = ['#0072B2', '#D55E00', '#009E73', '#E69F00', '#56B4E9', '#CC79A7', '#000000', '#7F7F7F', '#D62728', '#9467BD'];
+
+export function ColorInput({ value, auto, onChange }: { value: string | null; auto: string; onChange: (v: string | null) => void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    window.addEventListener('mousedown', close);
+    return () => window.removeEventListener('mousedown', close);
+  }, [open]);
+  const shown = value ?? auto;
+  return (
+    <span className="color" ref={ref}>
+      <button type="button" className="swatch-btn" onClick={() => setOpen(!open)}>
+        <span className="swatch" style={{ background: shown }} />
+        <span>{value ? value.toUpperCase() : t('auto')}</span>
+      </button>
+      {open && (
+        <span className="color-pop">
+          <button type="button" className={`chip auto${value === null ? ' on' : ''}`} onClick={() => (onChange(null), setOpen(false))}>
+            {t('auto')}
+          </button>
+          <span className="swatches">
+            {SWATCHES.map((c) => (
+              <button type="button" key={c} className={`sw${value === c ? ' on' : ''}`} style={{ background: c }} onClick={() => (onChange(c), setOpen(false))} aria-label={c} />
+            ))}
+          </span>
+          <input type="color" value={shown} onChange={(e) => onChange(e.target.value.toUpperCase())} />
+        </span>
+      )}
+    </span>
+  );
+}
+
+export function Modal({ title, onClose, children, footer, width = 520 }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; width?: number }) {
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, [onClose]);
+  return createPortal(
+    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal" style={{ width }} role="dialog" aria-modal="true" aria-label={title}>
+        <header className="modal-head">
+          <h2>{title}</h2>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label={t('close')}>
+            <X size={16} />
+          </button>
+        </header>
+        <div className="modal-body">{children}</div>
+        {footer && <footer className="modal-foot">{footer}</footer>}
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+export function Confirm({ title, body, danger, onConfirm, onClose }: { title: string; body?: string; danger?: boolean; onConfirm: () => void; onClose: () => void }) {
+  return (
+    <Modal
+      title={title}
+      onClose={onClose}
+      width={400}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            {t('cancel')}
+          </button>
+          <button
+            type="button"
+            className={`btn ${danger ? 'danger' : 'primary'}`}
+            autoFocus
+            onClick={() => {
+              onConfirm();
+              onClose();
+            }}
+          >
+            {danger ? t('delete') : t('confirm')}
+          </button>
+        </>
+      }
+    >
+      {body && <p className="muted">{body}</p>}
+    </Modal>
+  );
+}
+
+// ---------- Toasts ----------
+
+export interface ToastItem {
+  id: number;
+  text: string;
+  kind?: 'error' | 'info';
+  action?: { label: string; run: () => void };
+}
+let toastId = 0;
+const toastListeners = new Set<(t: ToastItem[]) => void>();
+let toasts: ToastItem[] = [];
+export function toast(text: string, kind: 'error' | 'info' = 'info', action?: ToastItem['action']) {
+  const item = { id: ++toastId, text, kind, action };
+  toasts = [...toasts, item].slice(-4);
+  toastListeners.forEach((f) => f(toasts));
+  setTimeout(() => {
+    toasts = toasts.filter((x) => x.id !== item.id);
+    toastListeners.forEach((f) => f(toasts));
+  }, kind === 'error' ? 8000 : 5000);
+}
+export function Toasts() {
+  const [items, setItems] = useState<ToastItem[]>([]);
+  useEffect(() => {
+    toastListeners.add(setItems);
+    return () => void toastListeners.delete(setItems);
+  }, []);
+  return (
+    <div className="toasts" role="status" aria-live="polite">
+      {items.map((x) => (
+        <div key={x.id} className={`toast ${x.kind ?? ''}`}>
+          <span>{x.text}</span>
+          {x.action && (
+            <button type="button" className="link" onClick={x.action.run}>
+              {x.action.label}
+            </button>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ---------- Menu ----------
+
+export function Menu({ trigger, items }: { trigger: (open: () => void) => ReactNode; items: { label: string; icon?: ReactNode; run: () => void; danger?: boolean }[] }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    window.addEventListener('mousedown', close);
+    window.addEventListener('keydown', key);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('keydown', key);
+    };
+  }, [open]);
+  return (
+    <span className="menu-wrap" ref={ref}>
+      {trigger(() => setOpen(!open))}
+      {open && (
+        <span className="menu" role="menu">
+          {items.map((it, i) => (
+            <button
+              key={i}
+              type="button"
+              role="menuitem"
+              className={`menu-item${it.danger ? ' danger' : ''}`}
+              onClick={() => {
+                setOpen(false);
+                it.run();
+              }}
+            >
+              {it.icon}
+              <span>{it.label}</span>
+            </button>
+          ))}
+        </span>
+      )}
+    </span>
+  );
+}

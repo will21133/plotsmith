@@ -1,0 +1,176 @@
+// End-to-end: an MCP client drives Plotsmith over stdio, as Claude would.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+let dir: string;
+let client: Client;
+
+before(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'plotsmith-mcp-'));
+  client = new Client({ name: 'test', version: '1.0.0' });
+  await client.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [join(ROOT, 'mcp', 'main.ts')],
+      env: { ...process.env, PLOTSMITH_DATA_DIR: join(dir, 'data'), PLOTSMITH_EXPORT_DIR: join(dir, 'exports') } as Record<string, string>,
+      stderr: 'pipe',
+    }),
+  );
+});
+after(async () => {
+  await client.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+async function call(name: string, args: Record<string, unknown>) {
+  const r: any = await client.callTool({ name, arguments: args });
+  const text = r.content?.find((c: any) => c.type === 'text')?.text ?? '';
+  let data: any = text;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    /* plain text */
+  }
+  return { isError: !!r.isError, data, text, content: r.content };
+}
+
+test('tools are listed with descriptions and input schemas', async () => {
+  const { tools } = await client.listTools();
+  const names = tools.map((t) => t.name);
+  for (const n of ['list_projects', 'create_project', 'import_data', 'add_sheet', 'describe_sheet', 'create_figure', 'update_figure', 'add_series', 'update_series', 'remove_series', 'fit_curve', 'render_figure', 'export_figure', 'get_figure', 'delete_figure']) {
+    assert.ok(names.includes(n), n);
+  }
+  for (const t of tools) {
+    assert.ok((t.description ?? '').length > 20, t.name);
+    assert.equal(t.inputSchema.type, 'object');
+  }
+});
+
+test('an assistant makes a journal figure from a CSV file', async () => {
+  const csv = join(dir, 'spring.csv');
+  writeFileSync(csv, 'Mass (g),Extension (mm),SD\n0,0.1,0.2\n50,4.9,0.3\n100,10.2,0.3\n150,14.8,0.4\n200,20.3,0.4\n250,24.9,0.5\n');
+  const c = await call('create_project', { name: 'Hooke' });
+  assert.ok(!c.isError, c.text);
+  const id = c.data.id;
+
+  const imp = await call('import_data', { project_id: id, path: csv });
+  assert.ok(!imp.isError, imp.text);
+  assert.equal(imp.data.name, 'spring');
+  assert.deepEqual(imp.data.columns.map((x: any) => x.header), ['Mass (g)', 'Extension (mm)', 'SD']);
+
+  const fig = await call('create_figure', {
+    project_id: id,
+    sheet: 'spring',
+    name: 'Figure 1',
+    series: [{ kind: 'scatter', x: 'Mass', y: 'Extension', y_error: 'SD', fit: { model: 'linear' } }],
+    y_axis: { label: 'Extension (mm)' },
+    preset: 'single',
+  });
+  assert.ok(!fig.isError, fig.text);
+  assert.equal(fig.data.fits[0].model, 'linear');
+  assert.ok(fig.data.fits[0].r_squared > 0.99);
+  assert.ok(Math.abs(fig.data.fits[0].parameters.b.value - 0.1) < 0.005);
+
+  const upd = await call('update_figure', { project_id: id, figure: 'Figure 1', font_size: 9, x_axis: { label: 'Mass (g)', grid: true }, frame: 'box' });
+  assert.ok(!upd.isError, upd.text);
+  const got = await call('get_figure', { project_id: id, figure: 'Figure 1' });
+  assert.equal(got.data.fontSize, 9);
+  assert.equal(got.data.x.grid, true);
+  assert.equal(got.data.y.label, 'Extension (mm)');
+  assert.equal(got.data.series[0].xColumn, 'Mass');
+
+  const look = await call('render_figure', { project_id: id, figure: 'Figure 1', dpi: 100 });
+  assert.ok(!look.isError, look.text);
+  const img = look.content.find((c: any) => c.type === 'image');
+  assert.equal(img.mimeType, 'image/png');
+  assert.ok(Buffer.from(img.data, 'base64').subarray(1, 4).toString() === 'PNG');
+
+  for (const f of ['fig1.pdf', 'fig1.svg', 'fig1.png']) {
+    const out = join(dir, 'paper', f);
+    const e = await call('export_figure', { project_id: id, figure: 'Figure 1', path: out, dpi: 300 });
+    assert.ok(!e.isError, e.text);
+    assert.ok(existsSync(out));
+  }
+  assert.ok(readFileSync(join(dir, 'paper', 'fig1.pdf')).subarray(0, 5).toString() === '%PDF-');
+  // No silent overwrite
+  const again = await call('export_figure', { project_id: id, figure: 'Figure 1', path: join(dir, 'paper', 'fig1.pdf') });
+  assert.ok(again.isError);
+  assert.match(again.text, /overwrite/);
+});
+
+test('inline data, series edits and fits', async () => {
+  const c = await call('create_project', { name: 'Inline' });
+  const id = c.data.id;
+  const s = await call('add_sheet', {
+    project_id: id,
+    name: 'Decay',
+    columns: [
+      { name: 't', unit: 's', values: [0, 1, 2, 3, 4, 5, 6, 7, 8] },
+      { name: 'A', values: [100, 60.6, 36.8, 22.3, 13.5, 8.2, 5.0, 3.0, 1.8] },
+      { name: 'group', values: ['a', 'a', 'b', 'b', 'b', 'c', 'c', 'c', 'c'] },
+    ],
+  });
+  assert.ok(!s.isError, s.text);
+  const d = await call('describe_sheet', { project_id: id, sheet: 'Decay', rows: 3 });
+  assert.equal(d.data.columns[1].n, 9);
+  assert.equal(d.data.columns[2].type, 'text');
+  assert.equal(d.data.data.length, 3);
+
+  const fit = await call('fit_curve', { project_id: id, sheet: 'Decay', x: 't', y: 'A', model: 'exponential' });
+  assert.ok(!fit.isError, fit.text);
+  assert.ok(Math.abs(fit.data.parameters.b.value + 0.5) < 0.01);
+  assert.ok(fit.data.parameters.a.std_error > 0);
+
+  const q = await call('create_figure', { project_id: id, sheet: 'Decay', kind: 'line', columns: ['t', 'A'] });
+  assert.ok(!q.isError, q.text);
+  const figId = q.data.figure.id;
+  const u = await call('update_series', { project_id: id, figure: figId, series: '1', changes: { kind: 'scatter', color: '#D55E00', marker: 'square', fit: { model: 'exponential' } } });
+  assert.ok(!u.isError, u.text);
+  assert.equal(u.data.fits.length, 1);
+  const log = await call('update_figure', { project_id: id, figure: figId, y_axis: { scale: 'log' } });
+  assert.deepEqual(log.data.warnings, []);
+  const add = await call('add_series', { project_id: id, figure: figId, sheet: 'Decay', series: { kind: 'line', x: 't', y: 'A', label: 'raw' } });
+  assert.equal(add.data.figure.series.length, 2);
+  const rm = await call('remove_series', { project_id: id, figure: figId, series: 'raw' });
+  assert.equal(rm.data.figure.series.length, 1);
+  const del = await call('delete_figure', { project_id: id, figure: figId });
+  assert.ok(!del.isError);
+});
+
+test('mistakes return clear errors, not crashes', async () => {
+  const c = await call('create_project', { name: 'Errors' });
+  const id = c.data.id;
+  let r = await call('get_project', { project_id: 'nope' });
+  assert.ok(r.isError);
+  assert.match(r.text, /not found/);
+  r = await call('import_data', { project_id: id, path: '/definitely/missing.csv' });
+  assert.ok(r.isError);
+  r = await call('import_data', { project_id: id, path: '/etc/passwd' });
+  assert.ok(r.isError);
+  assert.match(r.text, /Only \.csv/);
+  await call('add_sheet', { project_id: id, name: 'S', columns: [{ name: 'x', values: [1, 2] }] });
+  r = await call('create_figure', { project_id: id, sheet: 'S', series: [{ kind: 'scatter', x: 'x', y: 'missing' }] });
+  assert.ok(r.isError);
+  assert.match(r.text, /No column "missing"/);
+  r = await call('update_figure', { project_id: id, figure: 'none', font_size: 8 });
+  assert.ok(r.isError);
+  r = await call('fit_curve', { project_id: id, sheet: 'S', x: 'x', y: 'x', model: 'gaussian' });
+  assert.ok(r.isError);
+  assert.match(r.text, /At least 5/);
+  const list = await call('list_projects', {});
+  assert.ok(list.data.length >= 3);
+});
+
+test('example project through MCP', async () => {
+  const c = await call('create_project', { name: 'Demo', example: true });
+  assert.equal(c.data.figures.length, 5);
+  const r = await call('render_figure', { project_id: c.data.id, figure: c.data.figures[2].id });
+  assert.ok(!r.isError, r.text);
+});

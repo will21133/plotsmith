@@ -1,0 +1,480 @@
+// Curve fitting: linear least squares (Householder QR) and Levenberg–Marquardt for
+// nonlinear models. Parameter standard errors come from the covariance matrix
+// s²·(JᵀJ)⁻¹ at the solution. Accuracy is checked against NIST StRD datasets.
+import { UserError, type FitModel } from './model.ts';
+
+export interface FitResult {
+  model: FitModel;
+  degree?: number;
+  /** Parameter names in display order, e.g. ['a', 'b'] */
+  names: string[];
+  params: number[];
+  stderr: number[];
+  r2: number;
+  adjR2: number;
+  /** Residual sum of squares */
+  sse: number;
+  /** Residual standard deviation, sqrt(SSE / (n − p)) */
+  sigma: number;
+  n: number;
+  dof: number;
+  /** The model as a formula with symbols, e.g. "y = a + b·x" */
+  formula: string;
+  /** The model with fitted numbers, e.g. "y = 1.23 + 4.56x" */
+  equation: string;
+  iterations?: number;
+}
+
+// ---------------- Linear algebra ----------------
+
+/**
+ * Least squares by Householder QR with column scaling.
+ * Returns the solution and the inverse of RᵀR (unscaled), which gives the covariance.
+ */
+export function lstsq(A: number[][], b: number[]): { x: number[]; xtxInv: number[][]; rank: number } {
+  const m = A.length;
+  const n = A[0]?.length ?? 0;
+  if (m < n) throw new UserError('Not enough data points for this model.', '数据点太少，无法用这个模型拟合。');
+  // Column scaling improves conditioning (e.g. polynomial terms of very different size)
+  const scale = new Array(n).fill(0);
+  for (let j = 0; j < n; j++) {
+    let s = 0;
+    for (let i = 0; i < m; i++) s += A[i][j] * A[i][j];
+    scale[j] = Math.sqrt(s) || 1;
+  }
+  const R = A.map((row) => row.map((v, j) => v / scale[j]));
+  const y = b.slice();
+  let rank = n;
+  for (let k = 0; k < n; k++) {
+    let norm = 0;
+    for (let i = k; i < m; i++) norm += R[i][k] * R[i][k];
+    norm = Math.sqrt(norm);
+    if (norm < 1e-14) {
+      rank--;
+      continue;
+    }
+    const alpha = R[k][k] > 0 ? -norm : norm;
+    const v = new Array(m).fill(0);
+    v[k] = R[k][k] - alpha;
+    for (let i = k + 1; i < m; i++) v[i] = R[i][k];
+    let vv = 0;
+    for (let i = k; i < m; i++) vv += v[i] * v[i];
+    if (vv === 0) continue;
+    for (let j = k; j < n; j++) {
+      let d = 0;
+      for (let i = k; i < m; i++) d += v[i] * R[i][j];
+      const f = (2 * d) / vv;
+      for (let i = k; i < m; i++) R[i][j] -= f * v[i];
+    }
+    let d = 0;
+    for (let i = k; i < m; i++) d += v[i] * y[i];
+    const f = (2 * d) / vv;
+    for (let i = k; i < m; i++) y[i] -= f * v[i];
+  }
+  if (rank < n) throw new UserError('The data cannot determine all parameters (for example, all x values are the same).', '数据无法确定所有参数（例如所有 x 值都相同）。');
+  // Back substitution R x = Qᵀy
+  const xs = new Array(n).fill(0);
+  for (let i = n - 1; i >= 0; i--) {
+    let s = y[i];
+    for (let j = i + 1; j < n; j++) s -= R[i][j] * xs[j];
+    xs[i] = s / R[i][i];
+  }
+  // Rinv (upper triangular), then (RᵀR)⁻¹ = Rinv Rinvᵀ
+  const Ri: number[][] = Array.from({ length: n }, () => new Array(n).fill(0));
+  for (let i = n - 1; i >= 0; i--) {
+    Ri[i][i] = 1 / R[i][i];
+    for (let j = i + 1; j < n; j++) {
+      let s = 0;
+      for (let k = i + 1; k <= j; k++) s += R[i][k] * Ri[k][j];
+      Ri[i][j] = -s / R[i][i];
+    }
+  }
+  const C: number[][] = Array.from({ length: n }, () => new Array(n).fill(0));
+  for (let i = 0; i < n; i++)
+    for (let j = 0; j < n; j++) {
+      let s = 0;
+      for (let k = Math.max(i, j); k < n; k++) s += Ri[i][k] * Ri[j][k];
+      C[i][j] = s / (scale[i] * scale[j]);
+    }
+  return { x: xs.map((v, j) => v / scale[j]), xtxInv: C, rank };
+}
+
+// ---------------- Generic fitting ----------------
+
+export type ModelFn = (x: number, p: number[]) => number;
+
+function stats(x: number[], y: number[], f: (x: number) => number, p: number) {
+  const n = y.length;
+  let mean = 0;
+  for (const v of y) mean += v;
+  mean /= n;
+  let sse = 0;
+  let sst = 0;
+  for (let i = 0; i < n; i++) {
+    const r = y[i] - f(x[i]);
+    sse += r * r;
+    sst += (y[i] - mean) ** 2;
+  }
+  const dof = n - p;
+  const r2 = sst > 0 ? 1 - sse / sst : 1;
+  const adjR2 = dof > 0 && sst > 0 ? 1 - (sse / dof) / (sst / (n - 1)) : r2;
+  return { sse, dof, r2, adjR2, sigma: dof > 0 ? Math.sqrt(sse / dof) : 0 };
+}
+
+/** Linear-in-parameters fit y ≈ Σ p_j·basis_j(x). */
+export function fitLinearBasis(x: number[], y: number[], basis: ((x: number) => number)[]) {
+  const A = x.map((xi) => basis.map((g) => g(xi)));
+  const { x: p, xtxInv } = lstsq(A, y);
+  const f = (xi: number) => basis.reduce((s, g, j) => s + p[j] * g(xi), 0);
+  const st = stats(x, y, f, p.length);
+  const s2 = st.dof > 0 ? st.sse / st.dof : 0;
+  const se = p.map((_, j) => Math.sqrt(Math.max(0, s2 * xtxInv[j][j])));
+  return { params: p, stderr: se, ...st };
+}
+
+export interface LMOptions {
+  maxIter?: number;
+  tol?: number;
+  jac?: (x: number, p: number[]) => number[];
+}
+
+/** Levenberg–Marquardt least squares for y ≈ f(x, p). */
+export function levenbergMarquardt(x: number[], y: number[], f: ModelFn, p0: number[], opts: LMOptions = {}) {
+  const n = x.length;
+  const k = p0.length;
+  if (n < k) throw new UserError('Not enough data points for this model.', '数据点太少，无法用这个模型拟合。');
+  const maxIter = opts.maxIter ?? 500;
+  const tol = opts.tol ?? 1e-15;
+  let p = p0.slice();
+  const resid = (q: number[]) => {
+    const r = new Array(n);
+    for (let i = 0; i < n; i++) r[i] = y[i] - f(x[i], q);
+    return r;
+  };
+  const ssq = (r: number[]) => r.reduce((s, v) => s + v * v, 0);
+  const jacobian = (q: number[]) => {
+    if (opts.jac) return x.map((xi) => opts.jac!(xi, q));
+    const J: number[][] = Array.from({ length: n }, () => new Array(k).fill(0));
+    for (let j = 0; j < k; j++) {
+      const h = 1e-7 * Math.max(Math.abs(q[j]), 1e-7);
+      const qp = q.slice();
+      const qm = q.slice();
+      qp[j] += h;
+      qm[j] -= h;
+      for (let i = 0; i < n; i++) J[i][j] = (f(x[i], qp) - f(x[i], qm)) / (2 * h);
+    }
+    return J;
+  };
+  let r = resid(p);
+  let S = ssq(r);
+  if (!Number.isFinite(S)) throw new UserError('The model cannot be evaluated at the starting values.', '模型在初始参数处无法计算。');
+  let lambda = 1e-3;
+  let iter = 0;
+  for (; iter < maxIter; iter++) {
+    const J = jacobian(p);
+    // Diagonal scaling (Marquardt): D_j = sqrt(Σ J_ij²)
+    const D = new Array(k).fill(0);
+    for (let j = 0; j < k; j++) {
+      let s = 0;
+      for (let i = 0; i < n; i++) s += J[i][j] * J[i][j];
+      D[j] = Math.sqrt(s) || 1;
+    }
+    let improved = false;
+    for (let tries = 0; tries < 40; tries++) {
+      // Solve min ‖[J; √λ D] δ − [r; 0]‖ by QR: stable even when JᵀJ is ill-conditioned
+      const A = J.map((row) => row.slice());
+      const b = r.slice();
+      for (let j = 0; j < k; j++) {
+        const row = new Array(k).fill(0);
+        row[j] = Math.sqrt(lambda) * D[j];
+        A.push(row);
+        b.push(0);
+      }
+      let delta: number[];
+      try {
+        delta = lstsq(A, b).x;
+      } catch {
+        lambda *= 10;
+        continue;
+      }
+      const pn = p.map((v, j) => v + delta[j]);
+      const rn = resid(pn);
+      const Sn = ssq(rn);
+      if (Number.isFinite(Sn) && Sn <= S) {
+        const rel = (S - Sn) / Math.max(S, 1e-300);
+        const step = Math.sqrt(delta.reduce((s, d, j) => s + (d / Math.max(Math.abs(p[j]), 1e-12)) ** 2, 0));
+        p = pn;
+        r = rn;
+        S = Sn;
+        lambda = Math.max(lambda / 10, 1e-12);
+        improved = true;
+        if (rel < tol || step < 1e-14) iter = maxIter;
+        break;
+      }
+      lambda *= 10;
+      if (lambda > 1e16) break;
+    }
+    if (!improved) break;
+  }
+  const J = jacobian(p);
+  const { xtxInv } = lstsq(J, new Array(n).fill(0));
+  const st = stats(x, y, (xi) => f(xi, p), k);
+  const s2 = st.dof > 0 ? st.sse / st.dof : 0;
+  const stderr = p.map((_, j) => Math.sqrt(Math.max(0, s2 * xtxInv[j][j])));
+  if (p.some((v) => !Number.isFinite(v))) throw new UserError('The fit did not converge.', '拟合没有收敛。');
+  return { params: p, stderr, iterations: Math.min(iter, maxIter), ...st };
+}
+
+// ---------------- Built-in models ----------------
+
+export const MODEL_INFO: Record<FitModel, { en: string; zh: string; formula: (deg: number) => string }> = {
+  linear: { en: 'Linear', zh: '线性', formula: () => 'y = a + b·x' },
+  polynomial: {
+    en: 'Polynomial',
+    zh: '多项式',
+    formula: (d) => 'y = ' + Array.from({ length: d + 1 }, (_, i) => (i === 0 ? 'a0' : i === 1 ? 'a1·x' : `a${i}·x^${i}`)).join(' + '),
+  },
+  exponential: { en: 'Exponential', zh: '指数', formula: () => 'y = a·exp(b·x)' },
+  exp_offset: { en: 'Exponential + offset', zh: '指数（带偏移）', formula: () => 'y = y0 + A·exp(b·x)' },
+  power: { en: 'Power', zh: '幂函数', formula: () => 'y = a·x^b' },
+  logarithmic: { en: 'Logarithmic', zh: '对数', formula: () => 'y = a + b·ln(x)' },
+  gaussian: { en: 'Gaussian', zh: '高斯', formula: () => 'y = y0 + A·exp(−(x − xc)²/(2w²))' },
+};
+
+/** Format a number with `sig` significant digits, without trailing zeros. */
+export function fmtNum(v: number, sig = 4): string {
+  if (!Number.isFinite(v)) return String(v);
+  if (v === 0) return '0';
+  const a = Math.abs(v);
+  if (a >= 1e5 || a < 1e-3) {
+    const [m, e] = v.toExponential(sig - 1).split('e');
+    return `${String(Number(m))}×10^${Number(e)}`;
+  }
+  return String(Number(v.toPrecision(sig))).replace('-', '−');
+}
+
+const signed = (v: number, sig: number) => (v < 0 ? ` − ${fmtNum(-v, sig)}` : ` + ${fmtNum(v, sig)}`);
+/** Coefficient in front of a term: "x" rather than "1x", "−x" rather than "−1x". */
+const coef = (v: number, sig: number, term: string, lead: boolean) => {
+  const t = fmtNum(Math.abs(v), sig);
+  const body = term && t === '1' ? term : `${t}${term}`;
+  if (lead) return v < 0 ? `−${body}` : body;
+  return v < 0 ? ` − ${body}` : ` + ${body}`;
+};
+
+function equationFor(model: FitModel, p: number[], sig = 4): string {
+  switch (model) {
+    case 'linear':
+      return `y = ${coef(p[1], sig, 'x', true)}${signed(p[0], sig)}`;
+    case 'polynomial': {
+      let s = '';
+      for (let i = p.length - 1; i >= 0; i--) {
+        const term = i === 0 ? '' : i === 1 ? 'x' : `x^${i}`;
+        s += coef(p[i], sig, term, !s);
+      }
+      return `y = ${s}`;
+    }
+    case 'exponential':
+      return `y = ${fmtNum(p[0], sig)}·exp(${fmtNum(p[1], sig)}x)`;
+    case 'exp_offset':
+      return `y = ${fmtNum(p[0], sig)}${signed(p[1], sig)}·exp(${fmtNum(p[2], sig)}x)`;
+    case 'power':
+      return `y = ${fmtNum(p[0], sig)}x^${fmtNum(p[1], sig)}`;
+    case 'logarithmic':
+      return `y = ${fmtNum(p[0], sig)}${signed(p[1], sig)}·ln x`;
+    case 'gaussian':
+      return `y = ${fmtNum(p[0], sig)}${signed(p[1], sig)}·exp(−(x − ${fmtNum(p[2], sig)})²/(2·${fmtNum(p[3], sig)}²))`;
+  }
+}
+
+export function evalModel(model: FitModel, p: number[], x: number): number {
+  switch (model) {
+    case 'linear':
+      return p[0] + p[1] * x;
+    case 'polynomial': {
+      let s = 0;
+      for (let i = p.length - 1; i >= 0; i--) s = s * x + p[i];
+      return s;
+    }
+    case 'exponential':
+      return p[0] * Math.exp(p[1] * x);
+    case 'exp_offset':
+      return p[0] + p[1] * Math.exp(p[2] * x);
+    case 'power':
+      return p[0] * Math.pow(x, p[1]);
+    case 'logarithmic':
+      return p[0] + p[1] * Math.log(x);
+    case 'gaussian':
+      return p[0] + p[1] * Math.exp(-((x - p[2]) ** 2) / (2 * p[3] * p[3]));
+  }
+}
+
+/** Fit one of the built-in models. Points with non-finite values are ignored. */
+export function fitModel(model: FitModel, xs: number[], ys: number[], degree = 2): FitResult {
+  let x: number[] = [];
+  let y: number[] = [];
+  for (let i = 0; i < Math.min(xs.length, ys.length); i++) {
+    if (!Number.isFinite(xs[i]) || !Number.isFinite(ys[i])) continue;
+    if ((model === 'power' || model === 'logarithmic') && xs[i] <= 0) continue;
+    x.push(xs[i]);
+    y.push(ys[i]);
+  }
+  const needs: Record<FitModel, number> = { linear: 3, polynomial: degree + 2, exponential: 3, exp_offset: 4, power: 3, logarithmic: 3, gaussian: 5 };
+  if (x.length < needs[model]) {
+    const extra = model === 'power' || model === 'logarithmic' ? ' (this model only uses points with x > 0)' : '';
+    const extraZh = model === 'power' || model === 'logarithmic' ? '（这个模型只使用 x > 0 的点）' : '';
+    throw new UserError(`At least ${needs[model]} data points are needed for this fit${extra}.`, `这个拟合至少需要 ${needs[model]} 个数据点${extraZh}。`);
+  }
+  const deg = model === 'polynomial' ? Math.max(2, Math.min(6, Math.round(degree))) : undefined;
+  let r: { params: number[]; stderr: number[]; sse: number; dof: number; r2: number; adjR2: number; sigma: number; iterations?: number };
+  let names: string[];
+  switch (model) {
+    case 'linear':
+      r = fitLinearBasis(x, y, [() => 1, (t) => t]);
+      names = ['a', 'b'];
+      break;
+    case 'polynomial':
+      r = fitLinearBasis(x, y, Array.from({ length: deg! + 1 }, (_, i) => (t: number) => t ** i));
+      names = Array.from({ length: deg! + 1 }, (_, i) => `a${i}`);
+      break;
+    case 'logarithmic':
+      r = fitLinearBasis(x, y, [() => 1, (t) => Math.log(t)]);
+      names = ['a', 'b'];
+      break;
+    case 'exponential': {
+      // Start from a log-linear fit on the points with y of the dominant sign
+      const sign = y.filter((v) => v > 0).length >= y.length / 2 ? 1 : -1;
+      const px: number[] = [];
+      const py: number[] = [];
+      x.forEach((xi, i) => {
+        if (sign * y[i] > 0) {
+          px.push(xi);
+          py.push(Math.log(sign * y[i]));
+        }
+      });
+      let p0 = [sign * (y.reduce((s, v) => s + Math.abs(v), 0) / y.length), 0];
+      if (px.length >= 2 && new Set(px).size >= 2) {
+        const l = fitLinearBasis(px, py, [() => 1, (t) => t]);
+        p0 = [sign * Math.exp(l.params[0]), l.params[1]];
+      }
+      r = levenbergMarquardt(x, y, (t, p) => p[0] * Math.exp(p[1] * t), p0, {
+        jac: (t, p) => {
+          const e = Math.exp(p[1] * t);
+          return [e, p[0] * t * e];
+        },
+      });
+      names = ['a', 'b'];
+      break;
+    }
+    case 'exp_offset': {
+      // Try several asymptotes, take a log-linear start for each, keep the best LM result
+      const ymin = Math.min(...y);
+      const ymax = Math.max(...y);
+      const span = ymax - ymin || Math.abs(ymax) || 1;
+      const f = (t: number, p: number[]) => p[0] + p[1] * Math.exp(p[2] * t);
+      const jac = (t: number, p: number[]) => {
+        const e = Math.exp(p[2] * t);
+        return [1, e, p[1] * t * e];
+      };
+      let best: ReturnType<typeof levenbergMarquardt> | null = null;
+      let lastErr: unknown = null;
+      for (const y0 of [ymin - 0.05 * span, ymax + 0.05 * span, ymin - 0.5 * span, ymax + 0.5 * span, ymin - 3 * span, ymax + 3 * span]) {
+        const sign = y0 < ymin ? 1 : -1;
+        const px: number[] = [];
+        const py: number[] = [];
+        x.forEach((xi, i) => {
+          const d = sign * (y[i] - y0);
+          if (d > 0) {
+            px.push(xi);
+            py.push(Math.log(d));
+          }
+        });
+        if (px.length < 2 || new Set(px).size < 2) continue;
+        const l = fitLinearBasis(px, py, [() => 1, (t) => t]);
+        try {
+          const r = levenbergMarquardt(x, y, f, [y0, sign * Math.exp(l.params[0]), l.params[1]], { jac });
+          if (!best || r.sse < best.sse) best = r;
+        } catch (e) {
+          lastErr = e;
+        }
+      }
+      if (!best) throw lastErr ?? new UserError('The fit did not converge.', '拟合没有收敛。');
+      r = best;
+      names = ['y0', 'A', 'b'];
+      break;
+    }
+    case 'power': {
+      const sign = y.filter((v) => v > 0).length >= y.length / 2 ? 1 : -1;
+      const px: number[] = [];
+      const py: number[] = [];
+      x.forEach((xi, i) => {
+        if (sign * y[i] > 0) {
+          px.push(Math.log(xi));
+          py.push(Math.log(sign * y[i]));
+        }
+      });
+      let p0 = [sign, 1];
+      if (px.length >= 2 && new Set(px).size >= 2) {
+        const l = fitLinearBasis(px, py, [() => 1, (t) => t]);
+        p0 = [sign * Math.exp(l.params[0]), l.params[1]];
+      }
+      r = levenbergMarquardt(x, y, (t, p) => p[0] * Math.pow(t, p[1]), p0, {
+        jac: (t, p) => {
+          const e = Math.pow(t, p[1]);
+          return [e, p[0] * e * Math.log(t)];
+        },
+      });
+      names = ['a', 'b'];
+      break;
+    }
+    case 'gaussian': {
+      const order = x.map((_, i) => i).sort((a, b) => x[a] - x[b]);
+      const sx = order.map((i) => x[i]);
+      const sy = order.map((i) => y[i]);
+      const ymin = Math.min(...sy);
+      const ymax = Math.max(...sy);
+      // Peak or dip: whichever deviates more from the median
+      const med = [...sy].sort((a, b) => a - b)[Math.floor(sy.length / 2)];
+      const up = ymax - med >= med - ymin;
+      const peak = up ? sy.indexOf(ymax) : sy.indexOf(ymin);
+      const base = up ? ymin : ymax;
+      const amp = (up ? ymax : ymin) - base;
+      const half = base + amp / 2;
+      let lo = peak;
+      let hi = peak;
+      while (lo > 0 && (up ? sy[lo] > half : sy[lo] < half)) lo--;
+      while (hi < sy.length - 1 && (up ? sy[hi] > half : sy[hi] < half)) hi++;
+      const span = sx[sx.length - 1] - sx[0] || 1;
+      const w0 = Math.max((sx[hi] - sx[lo]) / 2.3548, span / 100);
+      const g = (t: number, p: number[]) => p[0] + p[1] * Math.exp(-((t - p[2]) ** 2) / (2 * p[3] * p[3]));
+      r = levenbergMarquardt(sx, sy, g, [base, amp, sx[peak], w0], {
+        jac: (t, p) => {
+          const d = t - p[2];
+          const e = Math.exp(-(d * d) / (2 * p[3] * p[3]));
+          return [1, e, (p[1] * e * d) / (p[3] * p[3]), (p[1] * e * d * d) / (p[3] * p[3] * p[3])];
+        },
+      });
+      r.params[3] = Math.abs(r.params[3]);
+      names = ['y0', 'A', 'xc', 'w'];
+      x = sx;
+      y = sy;
+      break;
+    }
+  }
+  return {
+    model,
+    degree: deg,
+    names,
+    params: r.params,
+    stderr: r.stderr,
+    r2: r.r2,
+    adjR2: r.adjR2,
+    sse: r.sse,
+    sigma: r.sigma,
+    n: x.length,
+    dof: r.dof,
+    formula: MODEL_INFO[model].formula(deg ?? 0),
+    equation: equationFor(model, r.params),
+    iterations: r.iterations,
+  };
+}

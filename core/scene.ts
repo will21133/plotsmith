@@ -1,0 +1,69 @@
+// A figure is rendered to a scene of simple primitives (units: points, origin top-left).
+// The SVG and PDF writers both draw from the same scene, so exports match the preview.
+import type { PlacedRun, FontFamily } from './text.ts';
+
+export type PathCmd = ['M', number, number] | ['L', number, number] | ['C', number, number, number, number, number, number] | ['Z'];
+
+export interface PathPrim {
+  t: 'path';
+  d: PathCmd[];
+  stroke: string | null;
+  fill: string | null;
+  fillOpacity?: number;
+  width: number;
+  dash?: number[];
+  cap?: 'butt' | 'round' | 'square';
+  join?: 'miter' | 'round';
+  clip?: boolean;
+}
+
+export interface CirclePrim {
+  t: 'circle';
+  cx: number;
+  cy: number;
+  r: number;
+  stroke: string | null;
+  fill: string | null;
+  width: number;
+  clip?: boolean;
+}
+
+export interface TextPrim {
+  t: 'text';
+  x: number;
+  y: number;
+  /** Rotation in degrees around (x, y); −90 for a vertical axis label */
+  rot: number;
+  runs: PlacedRun[];
+  color: string;
+  family: FontFamily;
+}
+
+export type Prim = PathPrim | CirclePrim | TextPrim;
+
+export interface Region {
+  kind: 'plot' | 'x' | 'y' | 'legend' | 'title' | 'series';
+  id?: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface Scene {
+  width: number;
+  height: number;
+  clip: { x: number; y: number; w: number; h: number };
+  items: Prim[];
+  regions: Region[];
+  /** Problems found while drawing (missing columns, bad fits, values ≤ 0 on a log axis …) */
+  warnings: { en: string; zh: string }[];
+  fits: { seriesId: string; label: string; result: import('./fit.ts').FitResult }[];
+}
+
+export const MM = 72 / 25.4;
+
+export const FONT_STACK: Record<FontFamily, string> = {
+  sans: "Arial, Helvetica, 'Liberation Sans', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif",
+  serif: "'Times New Roman', Times, 'Liberation Serif', 'Songti SC', SimSun, 'Noto Serif CJK SC', serif",
+};

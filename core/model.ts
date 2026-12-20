@@ -1,0 +1,224 @@
+// Project data model and validation. Everything the app, the MCP server and the
+// file format share lives here.
+import { z } from 'zod';
+
+export const APP_VERSION = '0.1.0';
+export const FILE_EXT = '.plotsmith';
+
+/** An error whose message is safe to show to the user. */
+export class UserError extends Error {
+  zh: string;
+  constructor(en: string, zh?: string) {
+    super(en);
+    this.name = 'UserError';
+    this.zh = zh ?? en;
+  }
+}
+
+const id = z.string().min(1).max(64).regex(/^[A-Za-z0-9_-]+$/);
+const color = z.string().regex(/^#[0-9a-fA-F]{6}$/);
+const text = (max: number) => z.string().max(max);
+
+export const cellSchema = z.union([z.number().refine(Number.isFinite), z.string().max(2000), z.null()]);
+
+export const columnSchema = z.object({
+  id,
+  name: text(200),
+  unit: text(100).default(''),
+  values: z.array(cellSchema).max(1_000_000),
+});
+
+export const sheetSchema = z.object({
+  id,
+  name: text(200),
+  columns: z.array(columnSchema).max(500),
+});
+
+export const axisSchema = z.object({
+  label: text(300).default(''),
+  scale: z.enum(['linear', 'log']).default('linear'),
+  min: z.number().finite().nullable().default(null),
+  max: z.number().finite().nullable().default(null),
+  grid: z.boolean().default(false),
+  minorTicks: z.boolean().default(true),
+});
+
+export const SERIES_KINDS = ['scatter', 'line', 'linesymbol', 'bar', 'histogram', 'box'] as const;
+export const MARKERS = ['circle', 'square', 'triangle', 'diamond', 'cross', 'plus', 'none'] as const;
+export const FIT_MODELS = ['linear', 'polynomial', 'exponential', 'exp_offset', 'power', 'logarithmic', 'gaussian'] as const;
+export const PALETTES = ['okabe-ito', 'tab10', 'viridis', 'grayscale'] as const;
+export const LEGEND_POSITIONS = ['top-right', 'top-left', 'bottom-right', 'bottom-left', 'outside-right', 'none'] as const;
+
+export const fitSchema = z.object({
+  model: z.enum(FIT_MODELS),
+  degree: z.number().int().min(2).max(6).default(2),
+  showEquation: z.boolean().default(true),
+});
+
+export const seriesSchema = z.object({
+  id,
+  kind: z.enum(SERIES_KINDS),
+  sheetId: id,
+  x: id.nullable().default(null),
+  y: id,
+  yErr: id.nullable().default(null),
+  xErr: id.nullable().default(null),
+  label: text(300).default(''),
+  color: color.nullable().default(null),
+  marker: z.enum(MARKERS).default('circle'),
+  markerSize: z.number().min(0.5).max(30).default(4),
+  lineWidth: z.number().min(0.1).max(10).default(1),
+  lineStyle: z.enum(['solid', 'dash', 'dot']).default('solid'),
+  filled: z.boolean().default(true),
+  bins: z.number().int().min(1).max(500).nullable().default(null),
+  fit: fitSchema.nullable().default(null),
+});
+
+export const figureSchema = z.object({
+  id,
+  name: text(200),
+  width: z.number().min(20).max(600).default(85),
+  height: z.number().min(20).max(600).default(65),
+  fontFamily: z.enum(['sans', 'serif']).default('sans'),
+  fontSize: z.number().min(4).max(36).default(8),
+  axisWidth: z.number().min(0.1).max(5).default(0.75),
+  palette: z.enum(PALETTES).default('okabe-ito'),
+  title: text(300).default(''),
+  frame: z.enum(['box', 'open']).default('open'),
+  ticks: z.enum(['out', 'in']).default('out'),
+  legend: z.enum(LEGEND_POSITIONS).default('top-right'),
+  x: axisSchema.default(() => axisSchema.parse({})),
+  y: axisSchema.default(() => axisSchema.parse({})),
+  series: z.array(seriesSchema).max(100).default([]),
+});
+
+export const projectSchema = z.object({
+  format: z.literal('plotsmith'),
+  version: z.literal(1),
+  name: text(200),
+  sheets: z.array(sheetSchema).max(200),
+  figures: z.array(figureSchema).max(500),
+});
+
+export type Cell = z.infer<typeof cellSchema>;
+export type Column = z.infer<typeof columnSchema>;
+export type Sheet = z.infer<typeof sheetSchema>;
+export type Axis = z.infer<typeof axisSchema>;
+export type Series = z.infer<typeof seriesSchema>;
+export type SeriesKind = Series['kind'];
+export type Marker = Series['marker'];
+export type FitSpec = z.infer<typeof fitSchema>;
+export type FitModel = FitSpec['model'];
+export type Figure = z.infer<typeof figureSchema>;
+export type Project = z.infer<typeof projectSchema>;
+export type Palette = Figure['palette'];
+export type LegendPosition = Figure['legend'];
+
+let counter = 0;
+/** Short random id, unique enough within one project. */
+export function newId(prefix: string): string {
+  counter = (counter + 1) % 1296;
+  const rnd = Math.floor(Math.random() * 36 ** 6).toString(36).padStart(6, '0');
+  return `${prefix}_${Date.now().toString(36).slice(-4)}${counter.toString(36).padStart(2, '0')}${rnd}`;
+}
+
+export function emptyProject(name = 'Untitled'): Project {
+  return { format: 'plotsmith', version: 1, name, sheets: [], figures: [] };
+}
+
+/** Validates and fills defaults. Throws a UserError that names the first problem. */
+export function parseProject(value: unknown): Project {
+  const r = projectSchema.safeParse(value);
+  if (!r.success) {
+    const issue = r.error.issues[0];
+    const where = issue.path.join('.');
+    throw new UserError(`Invalid project file at ${where || 'root'}: ${issue.message}`, `项目文件格式不正确（${where || '根'}）：${issue.message}`);
+  }
+  checkReferences(r.data);
+  return r.data;
+}
+
+/** Every series must point at a sheet and columns that exist. */
+export function checkReferences(p: Project) {
+  const ids = new Set<string>();
+  const unique = (x: string) => {
+    if (ids.has(x)) throw new UserError(`Duplicate id: ${x}`, `编号重复：${x}`);
+    ids.add(x);
+  };
+  for (const s of p.sheets) {
+    unique(s.id);
+    for (const c of s.columns) unique(c.id);
+  }
+  for (const f of p.figures) {
+    unique(f.id);
+    for (const s of f.series) {
+      unique(s.id);
+      const sheet = p.sheets.find((x) => x.id === s.sheetId);
+      if (!sheet) throw new UserError(`Series "${s.label || s.id}" uses a sheet that does not exist.`, `数据系列“${s.label || s.id}”引用的数据表不存在。`);
+      for (const col of [s.x, s.y, s.yErr, s.xErr]) {
+        if (col && !sheet.columns.some((c) => c.id === col)) {
+          throw new UserError(`Series "${s.label || s.id}" uses a column that does not exist in sheet "${sheet.name}".`, `数据系列“${s.label || s.id}”引用的列在数据表“${sheet.name}”中不存在。`);
+        }
+      }
+    }
+  }
+}
+
+export function findSheet(p: Project, sheetRef: string): Sheet {
+  const s = p.sheets.find((x) => x.id === sheetRef) ?? p.sheets.find((x) => x.name === sheetRef);
+  if (!s) throw new UserError(`No sheet "${sheetRef}". Sheets: ${p.sheets.map((x) => x.name).join(', ') || '(none)'}`, `找不到数据表“${sheetRef}”。`);
+  return s;
+}
+
+/** Find a column by id, exact name, or case-insensitive name. */
+export function findColumn(sheet: Sheet, ref: string): Column {
+  const c =
+    sheet.columns.find((x) => x.id === ref) ??
+    sheet.columns.find((x) => x.name === ref) ??
+    sheet.columns.find((x) => x.name.toLowerCase() === ref.toLowerCase());
+  if (!c) throw new UserError(`No column "${ref}" in sheet "${sheet.name}". Columns: ${sheet.columns.map((x) => x.name).join(', ')}`, `数据表“${sheet.name}”中没有列“${ref}”。`);
+  return c;
+}
+
+export function findFigure(p: Project, ref: string): Figure {
+  const f = p.figures.find((x) => x.id === ref) ?? p.figures.find((x) => x.name === ref);
+  if (!f) throw new UserError(`No figure "${ref}". Figures: ${p.figures.map((x) => x.name).join(', ') || '(none)'}`, `找不到图“${ref}”。`);
+  return f;
+}
+
+/** Numeric value of a cell, or null if it is empty or not a number. */
+export function num(v: Cell | undefined): number | null {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v === 'string') {
+    const t = v.trim();
+    if (!t) return null;
+    const n = Number(t);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+/** True if most non-empty cells are text rather than numbers. */
+export function isTextColumn(c: Column): boolean {
+  let n = 0;
+  let t = 0;
+  for (const v of c.values) {
+    if (v === null || v === '') continue;
+    if (num(v) === null) t++;
+    else n++;
+  }
+  return t > 0 && t >= n;
+}
+
+export function rowCount(s: Sheet): number {
+  return s.columns.reduce((m, c) => Math.max(m, c.values.length), 0);
+}
+
+/** Size presets in millimetres. */
+export const SIZE_PRESETS = [
+  { id: 'single', en: 'Single column', zh: '单栏', width: 85, height: 65 },
+  { id: 'onehalf', en: '1.5 column', zh: '1.5 栏', width: 120, height: 85 },
+  { id: 'double', en: 'Double column', zh: '双栏', width: 175, height: 110 },
+  { id: 'slide', en: 'Slide 16:9', zh: '幻灯片 16:9', width: 240, height: 135 },
+  { id: 'square', en: 'Square', zh: '正方形', width: 80, height: 80 },
+] as const;

@@ -1,0 +1,229 @@
+// Import, export and "connect AI" dialogs.
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Copy, FileUp } from 'lucide-react';
+import type { Figure } from '../../core/model.ts';
+import { parseTable, type ParsedTable } from '../../core/table.ts';
+import { api, type Info, type Saved } from './api.ts';
+import { errText, getLang, t } from './i18n.ts';
+import { Check, Modal, Row, Segmented, TextInput, toast } from './ui.tsx';
+
+/** Read a text file; falls back to GB18030 for CSV files saved by Chinese Excel. */
+export async function readTextFile(file: File): Promise<string> {
+  const buf = await file.arrayBuffer();
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buf);
+  } catch {
+    try {
+      return new TextDecoder('gb18030').decode(buf);
+    } catch {
+      return new TextDecoder('windows-1252').decode(buf);
+    }
+  }
+}
+
+export function ImportDialog({ onClose, onImport, initialText, initialName }: { onClose: () => void; onImport: (name: string, t: ParsedTable) => void; initialText?: string; initialName?: string }) {
+  const [text, setText] = useState(initialText ?? '');
+  const [name, setName] = useState(initialName ?? '');
+  const [header, setHeader] = useState<boolean | null>(null);
+  const [error, setError] = useState('');
+  const fileRef = useRef<HTMLInputElement>(null);
+  const parsed = useMemo(() => {
+    if (!text.trim()) return null;
+    try {
+      setError('');
+      return parseTable(text, header === null ? {} : { header });
+    } catch (e) {
+      setError(errText(e));
+      return null;
+    }
+  }, [text, header]);
+  const pick = async (f: File) => {
+    if (/\.(xlsx|xls|xlsm|numbers)$/i.test(f.name)) {
+      setError(t('xlsxNotSupported'));
+      return;
+    }
+    if (f.size > 50 * 1024 * 1024) {
+      setError(getLang() === 'zh' ? '文件超过 50 MB。' : 'The file is larger than 50 MB.');
+      return;
+    }
+    setText(await readTextFile(f));
+    setName(f.name.replace(/\.[^.]+$/, ''));
+  };
+  return (
+    <Modal
+      title={t('importTitle')}
+      onClose={onClose}
+      width={720}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            {t('cancel')}
+          </button>
+          <button type="button" className="btn primary" disabled={!parsed} onClick={() => parsed && (onImport(name.trim() || (getLang() === 'zh' ? '数据' : 'Data'), parsed), onClose())}>
+            {t('import')}
+          </button>
+        </>
+      }
+    >
+      <div className="import-top">
+        <button type="button" className="btn" onClick={() => fileRef.current?.click()}>
+          <FileUp size={14} />
+          {t('chooseFile')}
+        </button>
+        <input ref={fileRef} type="file" hidden accept=".csv,.tsv,.txt,.dat,.tab,.xlsx,.xls" onChange={(e) => e.target.files?.[0] && pick(e.target.files[0])} />
+        <span className="muted small">{t('importHint')}</span>
+      </div>
+      <textarea
+        className="paste"
+        placeholder={t('pasteHere')}
+        value={text}
+        spellCheck={false}
+        onChange={(e) => setText(e.target.value)}
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault();
+          const f = e.dataTransfer.files?.[0];
+          if (f) pick(f);
+        }}
+      />
+      {error && <p className="error">{error}</p>}
+      {parsed && (
+        <>
+          <div className="import-opts">
+            <Row label={t('name')}>
+              <TextInput value={name} placeholder={getLang() === 'zh' ? '数据' : 'Data'} onChange={setName} />
+            </Row>
+            <Check label={t('firstRowHeader')} checked={parsed.hasHeader} onChange={(v) => setHeader(v)} />
+            <span className="muted small">
+              {t('rowsCount', { n: parsed.rows })} · {parsed.columns.length} {t('columns')}
+            </span>
+          </div>
+          <div className="preview-table">
+            <table>
+              <thead>
+                <tr>
+                  {parsed.columns.map((c, i) => (
+                    <th key={i}>
+                      {c.name}
+                      {c.unit && <span className="muted"> ({c.unit})</span>}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {Array.from({ length: Math.min(8, parsed.rows) }, (_, r) => (
+                  <tr key={r}>
+                    {parsed.columns.map((c, i) => (
+                      <td key={i} className={typeof c.values[r] === 'number' ? 'n' : ''}>
+                        {c.values[r] === null ? '' : String(c.values[r])}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </Modal>
+  );
+}
+
+export function savedToast(s: Saved) {
+  toast(t('savedTo', { path: s.path }), 'info', { label: t('showInFolder'), run: () => api.reveal(s.path).catch(() => {}) });
+}
+
+export function ExportDialog({ projectId, figure, flush, onClose }: { projectId: string; figure: Figure; flush: () => Promise<void>; onClose: () => void }) {
+  const [format, setFormat] = useState<'pdf' | 'svg' | 'png'>(() => (localStorage.getItem('plotsmith.format') as any) || 'pdf');
+  const [dpi, setDpi] = useState<number>(() => Number(localStorage.getItem('plotsmith.dpi')) || 600);
+  const [name, setName] = useState(figure.name);
+  const [busy, setBusy] = useState(false);
+  const px = (mm: number) => Math.round((mm / 25.4) * dpi);
+  const run = async () => {
+    setBusy(true);
+    try {
+      localStorage.setItem('plotsmith.format', format);
+      localStorage.setItem('plotsmith.dpi', String(dpi));
+      await flush();
+      const r = await api.exportFigure(projectId, { figureId: figure.id, format, dpi, fileName: name.trim() || figure.name, lang: getLang() });
+      savedToast(r);
+      onClose();
+    } catch (e) {
+      toast(errText(e), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal
+      title={t('exportTitle')}
+      onClose={onClose}
+      width={440}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            {t('cancel')}
+          </button>
+          <button type="button" className="btn primary" disabled={busy} onClick={run}>
+            {t('export')}
+          </button>
+        </>
+      }
+    >
+      <Row label={t('format')}>
+        <Segmented value={format} options={[{ value: 'pdf', label: 'PDF' }, { value: 'svg', label: 'SVG' }, { value: 'png', label: 'PNG' }]} onChange={setFormat} />
+      </Row>
+      <p className="muted small indent">{format === 'pdf' ? t('pdfNote') : format === 'svg' ? t('svgNote') : t('pngNote')}</p>
+      {format === 'png' && (
+        <>
+          <Row label={t('resolution')}>
+            <Segmented value={String(dpi)} options={['300', '600', '1200'].map((v) => ({ value: v, label: `${v} dpi` }))} onChange={(v) => setDpi(Number(v))} />
+          </Row>
+          <p className="muted small indent">
+            {px(figure.width)} × {px(figure.height)} px
+          </p>
+        </>
+      )}
+      <Row label={t('fileName')}>
+        <TextInput value={name} onChange={setName} />
+      </Row>
+    </Modal>
+  );
+}
+
+function CopyBlock({ text }: { text: string }) {
+  return (
+    <div className="code">
+      <pre>{text}</pre>
+      <button type="button" className="icon-btn" title={t('copy')} aria-label={t('copy')} onClick={() => navigator.clipboard?.writeText(text).then(() => toast(t('copied')), () => {})}>
+        <Copy size={13} />
+      </button>
+    </div>
+  );
+}
+
+export function AIDialog({ onClose }: { onClose: () => void }) {
+  const [info, setInfo] = useState<Info | null>(null);
+  useEffect(() => {
+    api.info().then(setInfo, (e) => toast(errText(e), 'error'));
+  }, []);
+  const json = info ? JSON.stringify({ mcpServers: { plotsmith: { command: info.mcp.command, args: info.mcp.args, env: info.mcp.env } } }, null, 2) : '';
+  const q = (s: string) => (/[\s"'\\]/.test(s) ? `"${s.replace(/(["\\])/g, '\\$1')}"` : s);
+  const cli = info ? `claude mcp add plotsmith ${Object.entries(info.mcp.env).map(([k, v]) => `-e ${k}=${q(v)}`).join(' ')} -- ${[info.mcp.command, ...info.mcp.args].map(q).join(' ')}` : '';
+  return (
+    <Modal title={t('aiTitle')} onClose={onClose} width={640}>
+      <p>{t('aiIntro')}</p>
+      {info && (
+        <>
+          <h3>{t('claudeDesktop')}</h3>
+          <p className="muted small">{t('claudeDesktopHint')}</p>
+          <CopyBlock text={json} />
+          <h3>{t('claudeCode')}</h3>
+          <CopyBlock text={cli} />
+          <h3>{t('tryAsking')}</h3>
+          <p className="quote">{t('aiExample')}</p>
+        </>
+      )}
+    </Modal>
+  );
+}
