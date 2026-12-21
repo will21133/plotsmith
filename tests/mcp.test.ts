@@ -236,3 +236,72 @@ test('round 2: names, header lookup, absolute σ, copy_style, export checks', as
   const gone = await call('get_project', { project_id: id });
   assert.match(gone.text, /list_projects/);
 });
+
+test('round 3: presets do not drift, strict series edits, fit argument checks', async () => {
+  const c = await call('create_project', { name: 'R3' });
+  const id = c.data.id;
+  await call('add_sheet', {
+    project_id: id,
+    name: 'decay',
+    columns: [
+      { name: 't', unit: 's', values: [0, 1, 2, 3, 4, 5] },
+      { name: 'A', unit: 'mV', values: [9, 6.1, 4.2, 2.9, 2, 1.4] },
+      { name: 'B', unit: 'mV', values: [8, 5.5, 3.9, 2.6, 1.8, 1.2] },
+      { name: 'err', values: [0.3, 0.3, 0.2, 0.2, 0.1, 0.1] },
+    ],
+  });
+  await call('create_figure', { project_id: id, sheet: 'decay', name: 'F', kind: 'scatter', columns: ['t', 'A'] });
+  // Any order of presets, explicit sizes and copies ends at the preset's own values
+  for (const step of [{ preset: 'poster' }, { width_mm: 380 }, { preset: 'slide' }, { preset: 'poster' }, { preset: 'single' }]) {
+    const r = await call('update_figure', { project_id: id, figure: 'F', ...step });
+    assert.ok(!r.isError, r.text);
+  }
+  const fig = (await call('get_figure', { project_id: id, figure: 'F' })).data;
+  assert.equal(fig.font_size, 8);
+  assert.equal(fig.series[0].line_width, 1);
+  assert.equal(fig.series[0].marker_size, 4);
+  // Explicit values in the same call win over the preset
+  const both = await call('update_figure', { project_id: id, figure: 'F', preset: 'slide', font_size: 14, axis_width: 1 });
+  assert.ok(!both.isError, both.text);
+  const fb = (await call('get_figure', { project_id: id, figure: 'F' })).data;
+  assert.equal(fb.font_size, 14);
+  assert.equal(fb.axis_width, 1);
+  assert.equal(fb.width_mm, 240);
+  // update_series can change data columns; unknown keys are rejected, not ignored
+  const sw = await call('update_series', { project_id: id, figure: 'F', series: 'A (mV)', changes: { y: 'B', y_error: 'err' } });
+  assert.ok(!sw.isError, sw.text);
+  const fs2 = (await call('get_figure', { project_id: id, figure: 'F' })).data;
+  assert.equal(fs2.series[0].y, 'B');
+  assert.equal(fs2.series[0].y_error, 'err');
+  let rejected = false;
+  try {
+    const bad = await call('update_series', { project_id: id, figure: 'F', series: '1', changes: { colour: '#000000' } });
+    rejected = bad.isError;
+  } catch {
+    rejected = true;
+  }
+  assert.ok(rejected, 'unknown key is an error');
+  // copy_style keeps each figure's legend unless asked
+  await call('create_figure', { project_id: id, sheet: 'decay', name: 'G', kind: 'scatter', columns: ['t', 'B'], legend: 'bottom-left' });
+  const cs = await call('copy_style', { project_id: id, from_figure: 'F', to_figures: ['G'] });
+  assert.ok(!cs.data.copied.includes('legend'));
+  assert.equal((await call('get_figure', { project_id: id, figure: 'G' })).data.legend, 'bottom-left');
+  const cs2 = await call('copy_style', { project_id: id, from_figure: 'F', to_figures: ['G'], include: ['legend'] });
+  assert.deepEqual(cs2.data.copied, ['legend']);
+  // Fit argument checks and warnings
+  let f = await call('fit_curve', { project_id: id, sheet: 'decay', x: 't', y: 'A', model: 'linear', absolute_sigma: true });
+  assert.ok(f.isError && /y_error/.test(f.text), f.text);
+  f = await call('fit_curve', { project_id: id, sheet: 'decay', x: 't', y: 'A', model: 'linear', x_min: 4, x_max: 1 });
+  assert.ok(f.isError && /less than x_max/.test(f.text), f.text);
+  f = await call('fit_curve', { project_id: id, sheet: 'decay', x: 't', y: 'A', model: 'power' });
+  assert.ok(!f.isError, f.text);
+  assert.ok(f.data.warnings.some((w: string) => /x ≤ 0 left out/.test(w)), JSON.stringify(f.data.warnings));
+  assert.doesNotMatch(f.data.equation_with_errors, /\^\{\(/);
+  // Relative import paths are refused with a clear message; delimiter is a plain word
+  const rel = await call('import_data', { project_id: id, path: 'data.csv' });
+  assert.ok(rel.isError && /absolute path/.test(rel.text), rel.text);
+  const csv = join(dir, 'tabbed.tsv');
+  writeFileSync(csv, 'x\ty\n1\t2\n2\t4\n3\t6\n');
+  const imp = await call('import_data', { project_id: id, path: csv });
+  assert.equal(imp.data.detected.delimiter, 'tab');
+});

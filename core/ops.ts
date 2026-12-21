@@ -39,22 +39,34 @@ export function fitFromSpec(f: NonNullable<SeriesSpec['fit']>) {
 }
 
 /** Copy the look of one figure (size, fonts, frame, ticks, palette, legend, grid) onto another, keeping its data, labels and limits. */
-export function withStyle(target: Figure, src: Figure): Figure {
-  return {
-    ...target,
-    width: src.width,
-    height: src.height,
-    fontFamily: src.fontFamily,
-    fontSize: src.fontSize,
-    axisWidth: src.axisWidth,
-    palette: src.palette,
-    frame: src.frame,
-    ticks: src.ticks,
-    mirrorTicks: src.mirrorTicks,
-    legend: src.legend,
-    x: { ...target.x, grid: src.x.grid, minorTicks: src.x.minorTicks },
-    y: { ...target.y, grid: src.y.grid, minorTicks: src.y.minorTicks },
-  };
+export const STYLE_ASPECTS = ['size', 'fonts', 'lines', 'palette', 'frame', 'ticks', 'grid', 'legend'] as const;
+export type StyleAspect = (typeof STYLE_ASPECTS)[number];
+/** Legend position depends on where each figure's data are, so it is not copied unless asked for. */
+export const DEFAULT_STYLE_ASPECTS: StyleAspect[] = ['size', 'fonts', 'lines', 'palette', 'frame', 'ticks', 'grid'];
+
+/**
+ * Copy the look of one figure to another. Series line widths and marker sizes are set to the
+ * source's values (the first series of the source), not scaled, so copying twice changes nothing.
+ */
+export function withStyle(target: Figure, src: Figure, aspects: readonly StyleAspect[] = DEFAULT_STYLE_ASPECTS): Figure {
+  const has = (a: StyleAspect) => aspects.includes(a);
+  const out: Figure = { ...target, x: { ...target.x }, y: { ...target.y } };
+  if (has('size')) Object.assign(out, { width: src.width, height: src.height });
+  if (has('fonts')) Object.assign(out, { fontFamily: src.fontFamily, fontSize: src.fontSize });
+  if (has('lines')) {
+    out.axisWidth = src.axisWidth;
+    const ref = src.series[0];
+    if (ref) out.series = target.series.map((s) => ({ ...s, lineWidth: ref.lineWidth, markerSize: ref.markerSize }));
+  }
+  if (has('palette')) out.palette = src.palette;
+  if (has('frame')) out.frame = src.frame;
+  if (has('ticks')) Object.assign(out, { ticks: src.ticks, mirrorTicks: src.mirrorTicks });
+  if (has('legend')) out.legend = src.legend;
+  if (has('grid')) {
+    out.x = { ...out.x, grid: src.x.grid, minorTicks: src.x.minorTicks };
+    out.y = { ...out.y, grid: src.y.grid, minorTicks: src.y.minorTicks };
+  }
+  return out;
 }
 
 /** A figure in the same shape (snake_case) as the MCP create/update inputs, so it can be passed back. */
@@ -184,6 +196,11 @@ export function quickFigure(p: Project, sheet: Sheet, kind: SeriesKind, columnId
   let rest = cols;
   if (kind === 'histogram' || kind === 'box') {
     rest = cols.filter((c) => !isTextColumn(c) && !isErr(c.name));
+  } else if (kind === 'bar' && !columnIds.length && cols.some(isTextColumn)) {
+    // Nothing selected: bars go over the first text column (the categories)
+    const cat = cols.find(isTextColumn)!;
+    x = cat.id;
+    rest = cols.filter((c) => c.id !== cat.id);
   } else if (cols.length > 1) {
     x = cols[0].id;
     rest = cols.slice(1);

@@ -67,6 +67,7 @@ export function Grid({
   const [rowMenu, setRowMenu] = useState<{ x: number; y: number; r0: number; r1: number } | null>(null);
   /** Column where a run of Tab presses started: Enter returns there on the next row, as in Excel. */
   const tabStart = useRef<number | null>(null);
+  const renameCancelled = useRef(false);
   const dragging = useRef(false);
   /** One input follows the active cell. It is invisible until typing starts, so IME and
    *  dictation work the same as plain keys, and it becomes the cell editor in place. */
@@ -88,11 +89,17 @@ export function Grid({
     return () => ro.disconnect();
   }, []);
 
-  // Reset selection when switching sheets
+  // Reset selection when switching sheets, and put the keyboard in the grid so typing goes into A1
   useEffect(() => {
     setAnchor({ r: 0, c: 0 });
     setFocus({ r: 0, c: 0 });
     setEdit(null);
+    const id = requestAnimationFrame(() => {
+      const a = document.activeElement;
+      // Leave focus alone if the user is typing somewhere else (a rename field, a dialog)
+      if (!a || a === document.body || a.closest('.side, .sidebar, nav')) focusInput();
+    });
+    return () => cancelAnimationFrame(id);
   }, [sheet.id]);
 
   const sel = useMemo(
@@ -318,17 +325,29 @@ export function Grid({
                   <input
                     className="grid-rename"
                     autoFocus
-                    defaultValue={c.name}
+                    defaultValue={c.unit ? `${c.name} (${c.unit})` : c.name}
+                    onFocus={(e) => e.target.select()}
                     onBlur={(e) => {
-                      const v = e.target.value.trim();
-                      if (v && v !== c.name) onChange({ ...sheet, columns: sheet.columns.map((x) => (x.id === c.id ? { ...x, name: v } : x)) });
+                      if (renameCancelled.current) {
+                        renameCancelled.current = false;
+                      } else {
+                        // "Time (s)" sets the name and the unit
+                        const v = e.target.value.trim();
+                        const m = v.match(/^(.*?)\s*[([]([^()[\]]{1,40})[)\]]\s*$/);
+                        const name = (m ? m[1] : v).trim();
+                        const unit = m ? m[2].trim() : '';
+                        if (name && (name !== c.name || unit !== c.unit)) onChange({ ...sheet, columns: sheet.columns.map((x) => (x.id === c.id ? { ...x, name, unit } : x)) });
+                      }
                       setRenaming(null);
                       focusInput();
                     }}
                     onKeyDown={(e) => {
                       e.stopPropagation();
                       if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-                      if (e.key === 'Escape') setRenaming(null);
+                      if (e.key === 'Escape') {
+                        renameCancelled.current = true;
+                        (e.target as HTMLInputElement).blur();
+                      }
                     }}
                   />
                 ) : (

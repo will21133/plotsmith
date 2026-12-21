@@ -528,6 +528,8 @@ export function fitModel(model: FitModel, xs: number[], ys: number[], degree = 2
       warnings.push({ en: `Parameter ${names[j]} is poorly determined (its standard error exceeds its value).`, zh: `参数 ${names[j]} 不确定性很大（标准误差大于参数本身）。` });
     }
   });
+  if (dropped.domain) warnings.push({ en: `${dropped.domain} point${dropped.domain > 1 ? 's' : ''} with x ≤ 0 left out (the ${model} model needs x > 0).`, zh: `${dropped.domain} 个 x ≤ 0 的点未使用（该模型要求 x > 0）。` });
+  if (dropped.sigma) warnings.push({ en: `${dropped.sigma} point${dropped.sigma > 1 ? 's' : ''} without a positive error left out of the weighted fit.`, zh: `${dropped.sigma} 个没有正误差的点未参与加权拟合。` });
   if (model === 'gaussian' && (r.params[2] < Math.min(...x) || r.params[2] > Math.max(...x))) {
     warnings.push({ en: 'The fitted peak centre lies outside the data range; a Gaussian may not suit these data.', zh: '拟合得到的峰中心在数据范围之外，数据可能不适合用高斯模型。' });
   }
@@ -565,7 +567,7 @@ export function withError(v: number, e: number): string {
     const exp = Math.floor(Math.log10(Math.max(a, e)));
     const s = 10 ** exp;
     const dd = Math.max(0, 1 - Math.floor(Math.log10(e / s)));
-    return `(${(v / s).toFixed(dd)} ± ${(e / s).toFixed(dd)})×10^${exp}`.replace(/-/g, '−');
+    return `(${(v / s).toFixed(dd)} ± ${(e / s).toFixed(dd)})×10^{${exp}}`.replace(/-/g, '−');
   }
   return `${v.toFixed(d)} ± ${e.toFixed(d)}`.replace(/-/g, '−');
 }
@@ -582,7 +584,7 @@ function equationWithErrors(model: FitModel, p: number[], se: number[]): string 
     case 'exp_offset':
       return `y = ${t(0)} + ${t(1)}·exp(${t(2)}x)`;
     case 'power':
-      return `y = ${t(0)}x^{${withError(p[1], se[1])}}`;
+      return `y = a·x^{b}, a = ${withError(p[0], se[0])}, b = ${withError(p[1], se[1])}`;
     case 'logarithmic':
       return `y = ${t(0)} + ${t(1)}·ln x`;
     case 'gaussian':

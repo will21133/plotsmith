@@ -231,11 +231,15 @@ function SeriesCard({
             options={project.sheets.map((x) => ({ value: x.id, label: x.name }))}
             onChange={(id) => {
               const sh = project.sheets.find((x) => x.id === id)!;
+              // Same column name in the new sheet, else the column in the same position
               const byName = (cid: string | null) => {
-                const name = cols.find((c) => c.id === cid)?.name;
-                return sh.columns.find((c) => c.name === name)?.id ?? null;
+                if (!cid) return null;
+                const i = cols.findIndex((c) => c.id === cid);
+                if (i < 0) return null;
+                return sh.columns.find((c) => c.name === cols[i].name)?.id ?? sh.columns[i]?.id ?? null;
               };
-              const y = byName(s.y) ?? sh.columns.find((c) => !isTextColumn(c))?.id;
+              const yc = byName(s.y);
+              const y = (yc && !isTextColumn(sh.columns.find((c) => c.id === yc)!) ? yc : null) ?? sh.columns.find((c) => !isTextColumn(c) && c.id !== byName(s.x))?.id;
               if (!y) return toast(t('noNumeric'), 'error');
               onChange({ ...s, sheetId: id, x: byName(s.x), y, yErr: byName(s.yErr), xErr: byName(s.xErr) });
             }}

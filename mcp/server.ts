@@ -25,7 +25,7 @@ import {
   type Project,
 } from '../core/model.ts';
 import { parseTable, sheetFromColumns, sheetFromTable } from '../core/table.ts';
-import { describeSheet, figureSpec, fitFromSpec, makeSeries, patchFigure, patchSeries, projectOutline, quickFigure, removeSheet, uniqueName, withStyle, type SeriesSpec } from '../core/ops.ts';
+import { DEFAULT_STYLE_ASPECTS, describeSheet, figureSpec, fitFromSpec, makeSeries, patchFigure, patchSeries, projectOutline, quickFigure, removeSheet, STYLE_ASPECTS, uniqueName, withStyle, type SeriesSpec, type StyleAspect } from '../core/ops.ts';
 import { fitModel, MODEL_INFO } from '../core/fit.ts';
 import { exampleProject } from '../core/examples.ts';
 import { applyPreset, figureSchema, type Figure } from '../core/model.ts';
@@ -34,6 +34,7 @@ import { Store } from '../app/store.ts';
 import { exportFigure, type ExportFormat } from '../app/export.ts';
 
 const MAX_IMPORT = 50 * 1024 * 1024;
+const DELIMITER_NAMES: Record<string, string> = { ',': 'comma', '\t': 'tab', ';': 'semicolon', ' ': 'whitespace', '|': 'pipe' };
 
 export function createMcpServer(store: Store): McpServer {
   const server = new McpServer(
@@ -125,7 +126,13 @@ export function createMcpServer(store: Store): McpServer {
   const style = {
     name: z.string().optional().describe('Figure name (shown in the app and used as the file name)'),
     title: z.string().optional().describe('Title above the plot; usually left empty for journal figures'),
-    preset: z.enum(SIZE_PRESETS.map((p) => p.id) as [string, ...string[]]).optional().describe(SIZE_PRESETS.map((p) => `${p.id}: ${p.width}×${p.height} mm`).join('; ')),
+    preset: z
+      .enum(SIZE_PRESETS.map((p) => p.id) as [string, ...string[]])
+      .optional()
+      .describe(
+        'Size preset; sets page size, font size, axis width and every series line width and marker size to fixed values for that size (applying it again changes nothing). width_mm, height_mm, font_size and axis_width given in the same call win over it. ' +
+          SIZE_PRESETS.map((p) => `${p.id}: ${p.width}×${p.height} mm, ${p.fontSize} pt`).join('; '),
+      ),
     width_mm: z.number().min(20).max(600).optional(),
     height_mm: z.number().min(20).max(600).optional(),
     font_family: z.enum(['sans', 'serif']).optional().describe('sans = Arial/Helvetica, serif = Times'),
@@ -190,6 +197,7 @@ export function createMcpServer(store: Store): McpServer {
     if (a.width_mm !== undefined) nf.width = a.width_mm;
     if (a.height_mm !== undefined) nf.height = a.height_mm;
     if (a.font_size !== undefined) nf.fontSize = a.font_size;
+    if (a.axis_width !== undefined) nf.axisWidth = a.axis_width;
     return nf;
   };
   const figureResult = (p: Project, ref: string, requestedName?: string) => {
@@ -251,7 +259,8 @@ export function createMcpServer(store: Store): McpServer {
       let src = text;
       let name = sheet_name;
       if (path) {
-        const p = isAbsolute(path) ? path : resolve(path);
+        if (!isAbsolute(path) && !/^~[\\/]/.test(path)) throw new UserError(`Give an absolute path (for example /Users/me/data/${basename(path)}); "${path}" is relative and Plotsmith cannot tell which folder you mean.`);
+        const p = path.startsWith('~') ? join(homedir(), path.slice(2)) : resolve(path);
         if (!['.csv', '.tsv', '.txt', '.dat', '.tab'].includes(extname(p).toLowerCase())) throw new UserError('Only .csv, .tsv, .txt, .dat and .tab files can be imported. Save Excel sheets as CSV first.');
         let st;
         try {
@@ -267,7 +276,7 @@ export function createMcpServer(store: Store): McpServer {
       const t = parseTable(src, { header: has_header });
       return edit(project_id, (p) => {
         const sheet = sheetFromTable(uniqueName(p.sheets.map((s) => s.name), (name || 'Data').slice(0, 200)), t);
-        return { project: { ...p, sheets: [...p.sheets, sheet] }, result: { ...describeSheet(sheet), detected: { delimiter: JSON.stringify(t.delimiter), header: t.hasHeader } } };
+        return { project: { ...p, sheets: [...p.sheets, sheet] }, result: { ...describeSheet(sheet), detected: { delimiter: DELIMITER_NAMES[t.delimiter] ?? t.delimiter, header: t.hasHeader } } };
       });
     }),
   );
@@ -381,7 +390,16 @@ export function createMcpServer(store: Store): McpServer {
   const findSeries = (p: Project, figure: string, ref: string) => {
     const f = findFigure(p, figure);
     const i = /^\d+$/.test(ref) ? Number(ref) - 1 : f.series.findIndex((s) => s.id === ref || s.label === ref);
-    const byCol = i >= 0 ? i : f.series.findIndex((s) => p.sheets.find((sh) => sh.id === s.sheetId)?.columns.find((c) => c.id === s.y)?.name === ref);
+    const colOf = (s: Figure['series'][number]) => {
+      const sh = p.sheets.find((x) => x.id === s.sheetId);
+      if (!sh) return null;
+      try {
+        return findColumn(sh, ref).id;
+      } catch {
+        return null;
+      }
+    };
+    const byCol = i >= 0 ? i : f.series.findIndex((s) => colOf(s) === s.y);
     if (byCol < 0 || !f.series[byCol]) {
       const list = f.series.map((s, i) => `${i + 1}: ${s.label || p.sheets.find((x) => x.id === s.sheetId)?.columns.find((c) => c.id === s.y)?.name} (${s.id})`).join('; ');
       throw new UserError(`No series "${ref}" in figure "${f.name}". Series: ${list || '(none)'}. Use a 1-based index, an id, a label or the y column name.`);
@@ -393,18 +411,39 @@ export function createMcpServer(store: Store): McpServer {
     'update_series',
     {
       title: 'Update series',
-      description: 'Change how a series looks (kind, colour, marker, line, label, bins) or add/remove its curve fit (fit: null removes it).',
+      description:
+        'Change a series: its columns (x, y, y_error, x_error; null clears an optional one), its sheet, how it looks (kind, colour, marker, line, label, bins), or its curve fit (fit: null removes it). Only the fields you give change; unknown fields are rejected.',
       inputSchema: {
         project_id: pid,
         figure: figRef,
         series: z.string().describe('1-based index, series id, label or y column name'),
-        changes: seriesSpec.partial().omit({ x: true, y: true, y_error: true, x_error: true }),
+        changes: seriesSpec
+          .partial()
+          .extend({ sheet: z.string().optional().describe('Move the series to another sheet; columns with the same names are kept') })
+          .strict(),
       },
     },
-    wrap(({ project_id, figure, series, changes }: { project_id: string; figure: string; series: string; changes: Partial<SeriesSpec> }) =>
+    wrap(({ project_id, figure, series, changes }: { project_id: string; figure: string; series: string; changes: Partial<SeriesSpec> & { sheet?: string } }) =>
       edit(project_id, (p) => {
         const { f, s } = findSeries(p, figure, series);
-        const ns = patchSeries(s, seriesPatch(changes));
+        let ns = patchSeries(s, seriesPatch(changes));
+        const dataKeys = ['x', 'y', 'y_error', 'x_error'] as const;
+        if (changes.sheet !== undefined || dataKeys.some((k) => changes[k] !== undefined)) {
+          const from = p.sheets.find((x) => x.id === s.sheetId);
+          const to = changes.sheet !== undefined ? findSheet(p, changes.sheet) : from;
+          if (!to) throw new UserError('The series has no sheet; give sheet.');
+          const nameOf = (id: string | null) => (id && from ? from.columns.find((c) => c.id === id)?.name ?? null : null);
+          // Keep a column by name when the series moves to another sheet
+          const carry = (id: string | null) => {
+            const n = nameOf(id);
+            return n !== null && to.columns.some((c) => c.name === n) ? n : null;
+          };
+          const pick = (k: (typeof dataKeys)[number], cur: string | null) => (changes[k] !== undefined ? changes[k] : to === from ? nameOf(cur) : carry(cur));
+          const y = pick('y', s.y);
+          if (!y) throw new UserError(`Sheet "${to.name}" has no column "${nameOf(s.y)}"; give y.`);
+          const made = makeSeries(to, { kind: ns.kind, x: pick('x', s.x), y, y_error: pick('y_error', s.yErr), x_error: pick('x_error', s.xErr) });
+          ns = { ...ns, sheetId: to.id, x: made.x, y: made.y, yErr: made.yErr, xErr: made.xErr };
+        }
         const next = { ...p, figures: p.figures.map((x) => (x.id === f.id ? { ...x, series: x.series.map((y) => (y.id === s.id ? ns : y)) } : x)) };
         return { project: next, result: figureResult(next, f.id) };
       }),
@@ -449,16 +488,25 @@ export function createMcpServer(store: Store): McpServer {
     'copy_style',
     {
       title: 'Copy style',
-      description: 'Make other figures look like one figure: size, fonts, axis width, palette, frame, ticks, legend position and grid. Data, labels and limits stay.',
-      inputSchema: { project_id: pid, from_figure: figRef, to_figures: z.array(z.string()).optional().describe('Figure names or ids; omit for all other figures') },
+      description:
+        'Make other figures look like one figure. By default copies size, fonts, lines (axis width, series line widths and marker sizes), palette, frame, ticks and grid; the legend position is kept per figure unless you include "legend". Data, labels and axis limits stay.',
+      inputSchema: {
+        project_id: pid,
+        from_figure: figRef,
+        to_figures: z.array(z.string()).optional().describe('Figure names or ids; omit for all other figures'),
+        include: z.array(z.enum(STYLE_ASPECTS)).min(1).optional().describe(`What to copy; default ${DEFAULT_STYLE_ASPECTS.join(', ')}`),
+        exclude: z.array(z.enum(STYLE_ASPECTS)).optional().describe('What not to copy'),
+      },
     },
-    wrap(({ project_id, from_figure, to_figures }: { project_id: string; from_figure: string; to_figures?: string[] }) =>
+    wrap(({ project_id, from_figure, to_figures, include, exclude }: { project_id: string; from_figure: string; to_figures?: string[]; include?: StyleAspect[]; exclude?: StyleAspect[] }) =>
       edit(project_id, (p) => {
         const src = findFigure(p, from_figure);
         const targets = new Set((to_figures ?? p.figures.filter((f) => f.id !== src.id).map((f) => f.id)).map((r) => findFigure(p, r).id));
         targets.delete(src.id);
-        const next = { ...p, figures: p.figures.map((f) => (targets.has(f.id) ? withStyle(f, src) : f)) };
-        return { project: next, result: { updated: [...targets].map((id) => next.figures.find((f) => f.id === id)!.name) } };
+        const aspects = (include ?? DEFAULT_STYLE_ASPECTS).filter((x) => !exclude?.includes(x));
+        if (!aspects.length) throw new UserError('Nothing left to copy: include and exclude cancel out.');
+        const next = { ...p, figures: p.figures.map((f) => (targets.has(f.id) ? withStyle(f, src, aspects) : f)) };
+        return { project: next, result: { updated: [...targets].map((id) => next.figures.find((f) => f.id === id)!.name), copied: aspects } };
       }),
     ),
   );
@@ -516,6 +564,8 @@ export function createMcpServer(store: Store): McpServer {
       annotations: { readOnlyHint: true },
     },
     wrap(({ project_id, sheet, x, y, model, degree, y_error, absolute_sigma, x_min, x_max }: { project_id: string; sheet: string; x: string; y: string; model: any; degree?: number; y_error?: string; absolute_sigma?: boolean; x_min?: number; x_max?: number }) => {
+      if (absolute_sigma && !y_error) throw new UserError('absolute_sigma only applies to a weighted fit; give y_error (the column of σ) too.');
+      if (x_min !== undefined && x_max !== undefined && x_min >= x_max) throw new UserError(`x_min (${x_min}) must be less than x_max (${x_max}).`);
       const s = findSheet(store.read(project_id), sheet);
       const cx = findColumn(s, x);
       const cy = findColumn(s, y);

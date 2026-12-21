@@ -33,7 +33,7 @@ export function exampleProject(lang: 'en' | 'zh' = 'en'): Project {
   // 1. Calibration line: absorbance vs concentration, mean ± SD of three readings
   const conc = [0, 2, 4, 6, 8, 10, 12];
   const abs = conc.map((c) => round(0.012 + 0.0815 * c + gauss(r) * 0.006, 4));
-  const sd = conc.map(() => round(0.004 + r() * 0.006, 4));
+  const sd = conc.map(() => round(0.012 + r() * 0.014, 4));
   const cal = sheetFromColumns(zh ? '标准曲线' : 'Calibration', [
     { name: zh ? '浓度' : 'Concentration', unit: 'mg/L', values: conc },
     { name: zh ? '吸光度' : 'Absorbance', unit: '', values: abs },

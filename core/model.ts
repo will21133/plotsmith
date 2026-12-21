@@ -2,7 +2,7 @@
 // file format share lives here.
 import { z } from 'zod';
 
-export const APP_VERSION = '0.1.0';
+export const APP_VERSION = '0.1.1';
 export const FILE_EXT = '.plotsmith';
 
 /** An error whose message is safe to show to the user. */
@@ -247,18 +247,17 @@ export const SIZE_PRESETS = [
 
 export type SizePreset = (typeof SIZE_PRESETS)[number];
 
-/** Apply a size preset: page size, type and line weights; series lines and markers scale with it. */
+/**
+ * Apply a size preset: page size, type and line weights. Series lines and markers are set from the preset
+ * itself, never scaled from their current values, so applying presets in any order gives the same result.
+ */
 export function applyPreset(f: Figure, pr: SizePreset): Figure {
-  const from = SIZE_PRESETS.find((x) => x.width === f.width && x.height === f.height) ?? SIZE_PRESETS[0];
-  const kl = pr.lineWidth / from.lineWidth;
-  const km = pr.markerSize / from.markerSize;
-  const r = (v: number) => Math.round(v * 100) / 100;
   return {
     ...f,
     width: pr.width,
     height: pr.height,
     fontSize: pr.fontSize,
     axisWidth: pr.axisWidth,
-    series: f.series.map((s) => ({ ...s, lineWidth: Math.min(10, r(s.lineWidth * kl)), markerSize: Math.min(30, r(s.markerSize * km)) })),
+    series: f.series.map((s) => ({ ...s, lineWidth: pr.lineWidth, markerSize: pr.markerSize })),
   };
 }

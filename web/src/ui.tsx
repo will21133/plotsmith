@@ -1,5 +1,5 @@
 // Small form controls used across the interface.
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronRight, X } from 'lucide-react';
 import { t } from './i18n.ts';
@@ -248,6 +248,7 @@ export function ColorInput({ value, auto, onChange }: { value: string | null; au
 }
 
 export function Modal({ title, onClose, children, footer, width = 520, bodyClass = '' }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; width?: number; bodyClass?: string }) {
+  const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -255,9 +256,30 @@ export function Modal({ title, onClose, children, footer, width = 520, bodyClass
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
   }, [onClose]);
+  // Keyboard focus moves into the dialog: the first field, else the main button
+  useEffect(() => {
+    const el = box.current;
+    if (!el || el.contains(document.activeElement)) return;
+    const target =
+      el.querySelector<HTMLElement>('.modal-body input:not([type=hidden]):not([disabled]), .modal-body textarea, .modal-body select') ??
+      el.querySelector<HTMLElement>('.modal-foot .btn.primary:not([disabled])');
+    (target ?? el).focus();
+  }, []);
+  // Enter runs the main button, except in multi-line fields and on other buttons
+  const onKeyDown = (e: ReactKeyboardEvent) => {
+    if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
+    const t0 = e.target as HTMLElement;
+    if (t0.tagName === 'TEXTAREA' || t0.tagName === 'BUTTON' || t0.tagName === 'A' || t0.getAttribute('role') === 'combobox') return;
+    const primary = box.current?.querySelector<HTMLButtonElement>('.modal-foot .btn.primary:not([disabled])');
+    if (primary) {
+      e.preventDefault();
+      // After the field has committed its value
+      setTimeout(() => primary.click(), 0);
+    }
+  };
   return createPortal(
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" style={{ width }} role="dialog" aria-modal="true" aria-label={title}>
+      <div className="modal" ref={box} tabIndex={-1} onKeyDown={onKeyDown} style={{ width }} role="dialog" aria-modal="true" aria-label={title}>
         <header className="modal-head">
           <h2>{title}</h2>
           <button type="button" className="icon-btn" onClick={onClose} aria-label={t('close')}>
@@ -297,7 +319,8 @@ export function Confirm({ title, body, danger, onConfirm, onClose }: { title: st
         </>
       }
     >
-      <p className="muted">{body ?? t('undoHint')}</p>
+      {body && <p>{body}</p>}
+      <p className="muted">{t('undoHint')}</p>
     </Modal>
   );
 }

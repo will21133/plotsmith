@@ -141,9 +141,23 @@ export function makeScale(r: RangeRequest): AxisScale {
       const llo = Math.log10(min);
       const lhi = Math.log10(max);
       const pad = r.pad ? (lhi - llo) * 0.04 : 0;
-      if (lhi - llo >= 1) {
+      if (lhi - llo > 3) {
+        // Wide ranges: whole decades
         if (r.min === null) min = 10 ** Math.floor(llo - pad + 1e-9);
         if (r.max === null) max = 10 ** Math.ceil(lhi + pad - 1e-9);
+      } else if (lhi - llo >= 1) {
+        // One to three decades: the nearest minor tick (1…9 × 10^n), so the plot is not half empty
+        const down = (v: number) => {
+          const e = Math.floor(Math.log10(v) + 1e-9);
+          return Math.floor(v / 10 ** e + 1e-9) * 10 ** e;
+        };
+        const up = (v: number) => {
+          const e = Math.floor(Math.log10(v) + 1e-9);
+          const m = Math.ceil(v / 10 ** e - 1e-9);
+          return m >= 10 ? 10 ** (e + 1) : m * 10 ** e;
+        };
+        if (r.min === null) min = down(10 ** (llo - pad));
+        if (r.max === null) max = up(10 ** (lhi + pad));
       } else {
         if (r.min === null) min = 10 ** (llo - pad - 0.02);
         if (r.max === null) max = 10 ** (lhi + pad + 0.02);

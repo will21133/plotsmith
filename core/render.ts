@@ -178,11 +178,6 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
       r.fit = fitModel(fs0.model, sel.map((q) => q.x), sel.map((q) => q.y), fs0.degree, weighted ? sel.map((q) => q.ye) : undefined, fs0.absoluteSigma);
       for (const w of r.fit.warnings) warn(`Fit for “${r.label}”: ${w.en}`, `“${r.label}”的拟合：${w.zh}`);
       const xsSel = sel.map((q) => q.x);
-      if (r.fit.n < sel.length) {
-        const why = fs0.model === 'power' || fs0.model === 'logarithmic' ? ' (x ≤ 0)' : weighted ? ' (no Y error)' : '';
-        const whyZh = fs0.model === 'power' || fs0.model === 'logarithmic' ? '（x ≤ 0）' : weighted ? '（没有 Y 误差）' : '';
-        warn(`Fit for “${r.label}” used ${r.fit.n} of ${sel.length} points${why}.`, `“${r.label}”的拟合只用了 ${sel.length} 个点中的 ${r.fit.n} 个${whyZh}。`);
-      }
       r.fitRange = [Math.min(...xsSel), Math.max(...xsSel)];
       fits.push({ seriesId: r.s.id, label: r.label, result: r.fit });
     } catch (e: any) {
@@ -226,6 +221,9 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
   };
   let anyMarkers = false;
   let includeZero = false;
+  // Bars and histograms keep a gap to the frame on x; box plots keep one on y
+  let padBarsX = false;
+  let padBoxY = false;
   for (const r of series) {
     const k = r.s.kind;
     if (k === 'histogram' && r.hist && r.hist.counts.length) {
@@ -233,13 +231,18 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
       ex(r.hist.edges[r.hist.edges.length - 1]);
       r.hist.counts.forEach(ey);
       includeZero = true;
+      padBarsX = true;
       continue;
     }
     if (k === 'box') {
       if (r.box) [r.box.lo, r.box.hi, ...r.box.outliers].forEach(ey);
+      padBoxY = true;
       continue;
     }
-    if (k === 'bar') includeZero = true;
+    if (k === 'bar') {
+      includeZero = true;
+      if (!categorical) padBarsX = true;
+    }
     if (k === 'scatter' || k === 'linesymbol') anyMarkers = r.s.marker !== 'none' || anyMarkers;
     for (const q of r.pts) {
       if (k === 'bar') {
@@ -314,15 +317,19 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
 
   const legendEntries = buildLegend(series, f, lang);
   const showLegend = f.legend !== 'none' && legendEntries.length > 0 && (legendEntries.length > 1 || series.some((r) => r.s.label) || legendEntries.some((e) => e.fit));
-  // Legend text shrinks (to 60 % at most) when a long label, such as a fit equation, would not fit
-  const legendWidthAt = (size: number) => size * 2.2 + size * 0.5 + Math.max(0, ...legendEntries.map((e) => layoutText(e.label, size, fam).width));
+  // Long labels, such as fit equations with uncertainties, wrap at their commas; the text only shrinks a little
   const aboveMode = f.legend === 'outside-top' || !!opts.legendAbove;
-  const legendRoom = aboveMode ? W - fs * 1.2 : f.legend === 'outside-right' ? W * 0.42 : W * 0.68;
-  const legendFs = fs * 0.9 * Math.max(aboveMode ? 0.5 : 0.6, Math.min(1, legendRoom / Math.max(1, legendWidthAt(fs * 0.9))));
+  const legendRoom = aboveMode ? W - fs * 1.2 : f.legend === 'outside-right' ? W * 0.42 : W * 0.6;
+  const baseLegendFs = fs * 0.9;
+  const labelRoom = legendRoom - baseLegendFs * 2.7;
+  for (const e of legendEntries) e.lines = wrapLabel(e.label, labelRoom, (s) => layoutText(s, baseLegendFs, fam).width);
+  const widest = (size: number) => Math.max(0, ...legendEntries.flatMap((e) => e.lines!.map((l) => layoutText(l, size, fam).width)));
+  const legendFs = baseLegendFs * Math.max(0.8, Math.min(1, labelRoom / Math.max(1, widest(baseLegendFs))));
   const legendSym = legendFs * 2.2;
   const legendRowH = legendFs * 1.35;
-  const legendW = showLegend ? legendWidthAt(legendFs) : 0;
-  const legendH = showLegend ? legendEntries.length * legendRowH : 0;
+  const legendW = showLegend ? legendSym + legendFs * 0.5 + widest(legendFs) : 0;
+  const legendRows = legendEntries.reduce((n, e) => n + e.lines!.length, 0);
+  const legendH = showLegend ? legendRows * legendRowH : 0;
   const outside = showLegend && f.legend === 'outside-right';
   const above = showLegend && (f.legend === 'outside-top' || !!opts.legendAbove);
   // Legend above the plot: entries flow in rows
@@ -332,16 +339,21 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
     const maxW = W - 2 * edge;
     let x = 0;
     let row = 0;
+    let rowSpan = 1;
     for (const e of legendEntries) {
-      const w = legendSym + legendFs * 0.5 + layoutText(e.label, legendFs, fam).width;
-      if (x > 0 && x + w > maxW) {
-        row++;
+      const n = e.lines!.length;
+      const w = legendSym + legendFs * 0.5 + Math.max(...e.lines!.map((l) => layoutText(l, legendFs, fam).width));
+      // A wrapped entry gets rows of its own
+      if (x > 0 && (x + w > maxW || n > 1 || rowSpan > 1)) {
+        row += rowSpan;
         x = 0;
+        rowSpan = 1;
       }
       flow.push({ e, x, row, w });
+      rowSpan = Math.max(rowSpan, n);
       x += w + legendFs * 1.4;
     }
-    aboveH = (row + 1) * legendRowH + fs * 0.3;
+    aboveH = (row + rowSpan) * legendRowH + fs * 0.3;
   }
 
   let left = edge + (yLabel ? fs * 1.25 + pad : 0) + tickOut + pad + fs * 2;
@@ -349,21 +361,21 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
   let right = rightBase;
   const top = edge * 0.6 + titleH + fs * 0.7 + aboveH;
   let bottom = edge + (xLabel ? fs * 1.25 + pad : 0) + tickOut + pad + fs;
-  let xs: AxisScale = categorical ? categoryScale(categories) : makeScale({ dataMin: xmin, dataMax: xmax, min: f.x.min, max: f.x.max, log: xLog, pad: anyMarkers, includeZero: false, target: 5, step: f.x.step, integer: xInt });
-  let ys: AxisScale = makeScale({ dataMin: ymin, dataMax: ymax, min: f.y.min, max: f.y.max, log: yLog, pad: anyMarkers, includeZero: includeZero && !yLog, target: 5, step: f.y.step, integer: yInt });
+  let xs: AxisScale = categorical ? categoryScale(categories) : makeScale({ dataMin: xmin, dataMax: xmax, min: f.x.min, max: f.x.max, log: xLog, pad: anyMarkers || padBarsX, includeZero: false, target: 5, step: f.x.step, integer: xInt });
+  let ys: AxisScale = makeScale({ dataMin: ymin, dataMax: ymax, min: f.y.min, max: f.y.max, log: yLog, pad: anyMarkers || padBoxY, includeZero: includeZero && !yLog, target: 5, step: f.y.step, integer: yInt });
   let rotateCats = false;
   for (let pass = 0; pass < 3; pass++) {
     const plotW = Math.max(10, W - left - right);
     const plotH = Math.max(10, H - top - bottom);
     if (!categorical) {
       const labelW = Math.max(fs * 2, ...xs.ticks.map((t) => layoutText(t.label, fs, fam).width));
-      xs = makeScale({ dataMin: xmin, dataMax: xmax, min: f.x.min, max: f.x.max, log: xLog, pad: anyMarkers, includeZero: false, target: Math.max(2, Math.min(10, plotW / (labelW + fs * 2))), step: f.x.step, integer: xInt });
+      xs = makeScale({ dataMin: xmin, dataMax: xmax, min: f.x.min, max: f.x.max, log: xLog, pad: anyMarkers || padBarsX, includeZero: false, target: Math.max(2, Math.min(10, plotW / (labelW + fs * 2))), step: f.x.step, integer: xInt });
     } else {
       const slot = plotW / Math.max(1, categories.length);
       const widest = Math.max(0, ...categories.map((c) => layoutText(c, fs, fam).width));
       rotateCats = widest > slot * 0.95;
     }
-    ys = makeScale({ dataMin: ymin, dataMax: ymax, min: f.y.min, max: f.y.max, log: yLog, pad: anyMarkers, includeZero: includeZero && !yLog, target: Math.max(2, Math.min(10, plotH / (fs * 3.2))), step: f.y.step, integer: yInt });
+    ys = makeScale({ dataMin: ymin, dataMax: ymax, min: f.y.min, max: f.y.max, log: yLog, pad: anyMarkers || padBoxY, includeZero: includeZero && !yLog, target: Math.max(2, Math.min(10, plotH / (fs * 3.2))), step: f.y.step, integer: yInt });
     // The last x tick label must not run off the right edge
     if (!categorical && xs.ticks.length) {
       const lt = xs.ticks[xs.ticks.length - 1];
@@ -413,7 +425,7 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
         const { edges, counts } = r.hist;
         counts.forEach((n, i) => {
           if (!n || !okX(edges[i]) || !okX(edges[i + 1]) || !okY(n)) return;
-          items.push(rect(X(edges[i]), Y(n), X(edges[i + 1]) - X(edges[i]), baseY - Y(n), c, INK, Math.min(lw, 0.5), 0.85));
+          items.push(rect(X(edges[i]), Y(n), X(edges[i + 1]) - X(edges[i]), baseY - Y(n), c, INK, Math.min(lw, 0.5), 1));
         });
         break;
       }
@@ -450,10 +462,19 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
         const within = (v: number, sc: AxisScale) => v >= Math.min(sc.min, sc.max) - 1e-9 * Math.abs(sc.max - sc.min) && v <= Math.max(sc.min, sc.max) + 1e-9 * Math.abs(sc.max - sc.min);
         const visible = r.pts.filter((q) => okX(q.x) && okY(q.y) && within(q.x, xs) && within(q.y, ys));
         // Error bars below lines and markers
+        const hasMarker = (s.kind === 'scatter' || s.kind === 'linesymbol') && s.marker !== 'none' && s.filled;
+        let barsShown = 0;
+        let barsHidden = 0;
         for (const q of visible) {
+          if (hasMarker && q.ye !== null && okY(q.y + Math.abs(q.ye))) {
+            if (Math.abs(Y(q.y + Math.abs(q.ye)) - Y(q.y)) <= s.markerSize / 2) barsHidden++;
+            else barsShown++;
+          }
           if (q.ye !== null) items.push(...errorBar(X(q.x), q.y, Math.abs(q.ye), Y, okY, Math.max(1.5, s.markerSize * 0.5), c, Math.max(0.4, lw * 0.75), 'v'));
           if (q.xe !== null) items.push(...errorBar(Y(q.y), q.x, Math.abs(q.xe), X, okX, Math.max(1.5, s.markerSize * 0.5), c, Math.max(0.4, lw * 0.75), 'h'));
         }
+        if (barsHidden && !barsShown)
+          warn(`Error bars of “${r.label}” are smaller than its markers and cannot be seen; use smaller markers or hollow ones.`, `“${r.label}”的误差棒比标记还小，看不见；可以缩小标记或改用空心标记。`);
         if (s.kind === 'line' || s.kind === 'linesymbol') {
           // Break the line where a row has no value (as matplotlib does with NaN)
           let seg: [number, number][] = [];
@@ -596,9 +617,15 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
         if (best >= 3) return renderFigure(p, f, { ...opts, legendAbove: true });
       }
       ({ x: lx, y: ly } = place(pos));
+      if (f.legend !== 'auto') {
+        const shapes = items.filter((it) => it.t !== 'text' && it.clip);
+        if (coverage(shapes, { x: lx, y: ly, w: legendW, h: legendH }) >= 3)
+          warn('The legend covers some data; choose another corner, "auto", or put it outside the plot.', '图例挡住了部分数据；可以换个角落、选“自动”，或放到图外。');
+      }
     }
     // Rows of entries centred over the plot (legend above), or one column
-    const rows = above ? Math.max(...flow.map((f0) => f0.row)) + 1 : 0;
+    const rows = above ? Math.max(...flow.map((f0) => f0.row + f0.e.lines!.length)) : 0;
+    let rowAt = 0;
     const rowWidth = (r0: number) => {
       const inRow = flow.filter((f0) => f0.row === r0);
       const last = inRow[inRow.length - 1];
@@ -606,7 +633,8 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
     };
     legendEntries.forEach((e, i) => {
       const fl = above ? flow[i] : null;
-      const cy = fl ? ly + legendRowH * (fl.row + 0.5) : ly + legendRowH * (i + 0.5);
+      const cy = fl ? ly + legendRowH * (fl.row + 0.5) : ly + legendRowH * (rowAt + 0.5);
+      rowAt += e.lines!.length;
       const sx = fl ? Math.max(edge * 0.5, px + (pw - rowWidth(fl.row)) / 2) + fl.x : lx;
       if (e.kind === 'bar' || e.kind === 'histogram' || e.kind === 'box') {
         items.push(rect(sx + legendSym * 0.2, cy - legendFs * 0.35, legendSym * 0.6, legendFs * 0.7, e.color, e.kind === 'box' ? e.color : INK, 0.5, e.kind === 'box' ? 0.25 : 1, false));
@@ -614,7 +642,7 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
         if (e.line) items.push({ ...line([[sx, cy], [sx + legendSym, cy]], e.color, e.lineWidth, false), dash: e.dash, cap: 'butt' });
         if (e.marker && e.marker !== 'none') items.push(...marker(e.marker, sx + legendSym / 2, cy, e.markerSize, e.color, e.filled, Math.max(0.4, e.lineWidth * 0.75), false));
       }
-      items.push(text(e.label, sx + legendSym + legendFs * 0.5, cy + legendFs * 0.35, legendFs, fam, 'start'));
+      e.lines!.forEach((l, k) => items.push(text(l, sx + legendSym + legendFs * 0.5, cy + legendFs * 0.35 + k * legendRowH, legendFs, fam, 'start')));
     });
     regions.push(above ? { kind: 'legend', x: edge, y: ly, w: W - 2 * edge, h: rows * legendRowH } : { kind: 'legend', x: lx, y: ly, w: legendW, h: legendH });
   }
@@ -655,6 +683,33 @@ interface LegendEntry {
   filled: boolean;
   dash?: number[];
   fit?: boolean;
+  /** Label split into lines when too long */
+  lines?: string[];
+}
+
+/** Break a label at top-level ", " so each line fits; parts too long on their own stay whole. */
+export function wrapLabel(label: string, room: number, width: (s: string) => number): string[] {
+  if (width(label) <= room) return [label];
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < label.length; i++) {
+    const ch = label[i];
+    if (ch === '{' || ch === '(') depth++;
+    else if (ch === '}' || ch === ')') depth = Math.max(0, depth - 1);
+    else if (ch === ',' && depth === 0 && label[i + 1] === ' ') {
+      parts.push(label.slice(start, i + 1));
+      start = i + 2;
+    }
+  }
+  parts.push(label.slice(start));
+  const lines: string[] = [];
+  for (const p of parts) {
+    const cur = lines.length ? lines[lines.length - 1] : null;
+    if (cur !== null && width(cur + ' ' + p) <= room) lines[lines.length - 1] = cur + ' ' + p;
+    else lines.push(p);
+  }
+  return lines.map((l) => l.replace(/,$/, ''));
 }
 
 function buildLegend(series: Resolved[], f: Figure, lang: 'en' | 'zh'): LegendEntry[] {

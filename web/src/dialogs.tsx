@@ -134,7 +134,8 @@ export function savedToast(s: Saved) {
   toast(t('savedTo', { path: s.name }), 'info', { label: t('showInFolder'), run: () => api.reveal(s.path).catch(() => {}) });
 }
 
-export function ExportDialog({ projectId, figure, flush, onClose }: { projectId: string; figure: Figure; flush: () => Promise<void>; onClose: () => void }) {
+export function ExportDialog({ projectId, figure, figures, flush, onClose }: { projectId: string; figure: Figure; figures: Figure[]; flush: () => Promise<void>; onClose: () => void }) {
+  const [scope, setScope] = useState<'one' | 'all'>('one');
   const [format, setFormat] = useState<'pdf' | 'svg' | 'png'>(() => (localStorage.getItem('plotsmith.format') as any) || 'pdf');
   const [dpi, setDpi] = useState<number>(() => Number(localStorage.getItem('plotsmith.dpi')) || 600);
   const [name, setName] = useState(figure.name);
@@ -146,8 +147,14 @@ export function ExportDialog({ projectId, figure, flush, onClose }: { projectId:
       localStorage.setItem('plotsmith.format', format);
       localStorage.setItem('plotsmith.dpi', String(dpi));
       await flush();
-      const r = await api.exportFigure(projectId, { figureId: figure.id, format, dpi, fileName: name.trim() || figure.name, lang: getLang() });
-      savedToast(r);
+      if (scope === 'all') {
+        let last: Saved | null = null;
+        for (const f of figures) last = await api.exportFigure(projectId, { figureId: f.id, format, dpi, fileName: f.name, lang: getLang() });
+        if (last) toast(t('exportedAll', { n: figures.length }), 'info', { label: t('showInFolder'), run: () => api.reveal(last!.path).catch(() => {}) });
+      } else {
+        const r = await api.exportFigure(projectId, { figureId: figure.id, format, dpi, fileName: name.trim() || figure.name, lang: getLang() });
+        savedToast(r);
+      }
       onClose();
     } catch (e) {
       toast(errText(e), 'error');
@@ -172,6 +179,11 @@ export function ExportDialog({ projectId, figure, flush, onClose }: { projectId:
         </>
       }
     >
+      {figures.length > 1 && (
+        <Row label={t('figures')}>
+          <Segmented value={scope} options={[{ value: 'one', label: t('thisFigure') }, { value: 'all', label: t('allFigures', { n: figures.length }) }]} onChange={setScope} />
+        </Row>
+      )}
       <Row label={t('format')}>
         <Segmented value={format} options={[{ value: 'pdf', label: 'PDF' }, { value: 'svg', label: 'SVG' }, { value: 'png', label: 'PNG' }]} onChange={setFormat} />
       </Row>
@@ -186,11 +198,13 @@ export function ExportDialog({ projectId, figure, flush, onClose }: { projectId:
           </p>
         </>
       )}
-      <Row label={t('fileName')}>
-        <span onKeyDown={(e) => e.key === 'Enter' && setTimeout(run, 0)}>
+      {scope === 'one' ? (
+        <Row label={t('fileName')}>
           <TextInput value={name} onChange={setName} />
-        </span>
-      </Row>
+        </Row>
+      ) : (
+        <p className="muted small indent">{t('allFiguresNote')}</p>
+      )}
     </Modal>
   );
 }

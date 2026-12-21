@@ -1,6 +1,6 @@
 [package]
 name = "plotsmith"
-version = "0.1.0"
+version = "0.1.1"
 description = "Plotsmith — open-source scientific plotting and curve fitting"
 license = "GPL-3.0-or-later"
 edition = "2021"

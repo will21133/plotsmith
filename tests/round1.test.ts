@@ -123,7 +123,7 @@ test('power fit tells the user when x ≤ 0 points were left out', () => {
   p.sheets.push(s);
   p.figures.push(figure({ name: 'f', series: [series({ kind: 'scatter', sheetId: s.id, x: s.columns[0].id, y: s.columns[1].id, fit: fitSchema.parse({ model: 'power' }) })] }));
   const sc = renderFigure(p, p.figures[0]);
-  assert.ok(sc.warnings.some((w) => /used 4 of 5 points \(x ≤ 0\)/.test(w.en)), JSON.stringify(sc.warnings));
+  assert.ok(sc.warnings.some((w) => /1 point with x ≤ 0 left out/.test(w.en)), JSON.stringify(sc.warnings));
 });
 
 test('Chinese error-column names become error bars in a quick plot', () => {

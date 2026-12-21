@@ -410,7 +410,14 @@ export function Editor({ id, onBack }: { id: string; onBack: () => void }) {
               onRename={(v) => updateSheet(s.id, (x) => ({ ...x, name: v }))}
               actions={[
                 { label: t('exportCsv'), run: async () => (await flush(), api.exportSheet(id, s.id).then(savedToast, (e) => toast(errText(e), 'error'))) },
-                { label: t('delete'), danger: true, run: () => setDialog({ kind: 'confirm', title: t('deleteSheetQ', { name: s.name }), body: t('deleteSheetBody'), run: () => update((p) => removeSheet(p, s.id)) }) },
+                {
+                  label: t('delete'),
+                  danger: true,
+                  run: () => {
+                    const affected = project.figures.filter((f) => f.series.some((x) => x.sheetId === s.id)).map((f) => `“${f.name}”`);
+                    setDialog({ kind: 'confirm', title: t('deleteSheetQ', { name: s.name }), body: affected.length ? t('deleteSheetBody', { names: affected.join(', ') }) : undefined, run: () => update((p) => removeSheet(p, s.id)) });
+                  },
+                },
               ]}
             />
           ))}
@@ -479,9 +486,12 @@ export function Editor({ id, onBack }: { id: string; onBack: () => void }) {
                   update((p) => removeColumn(p, sheet.id, cid));
                   setCols((c) => ({ ...c, [sheet.id]: (c[sheet.id] ?? []).filter((x) => x !== cid) }));
                 };
-                const users = project.figures.filter((f) => f.series.some((x) => x.sheetId === sheet.id && [x.x, x.y, x.yErr, x.xErr].includes(cid))).length;
+                const mine = project.figures.flatMap((f) => f.series.filter((x) => x.sheetId === sheet.id));
+                const removed = mine.filter((x) => x.y === cid).length;
+                const unlinked = mine.filter((x) => x.y !== cid && [x.x, x.yErr, x.xErr].includes(cid)).length;
                 const name = sheet.columns.find((c) => c.id === cid)?.name ?? '';
-                if (users) setDialog({ kind: 'confirm', title: t('deleteColumnQ', { name }), body: t('deleteColumnBody', { n: users }), run: del });
+                const body = [removed ? t('deleteColumnRemoves', { n: removed }) : '', unlinked ? t('deleteColumnUnlinks', { n: unlinked }) : ''].filter(Boolean).join(' ');
+                if (removed || unlinked) setDialog({ kind: 'confirm', title: t('deleteColumnQ', { name }), body, run: del });
                 else del();
               }}
               onPlot={(k) => plot(k, sheet)}
@@ -492,7 +502,7 @@ export function Editor({ id, onBack }: { id: string; onBack: () => void }) {
       </div>
 
       {dialog?.kind === 'import' && <ImportDialog initialText={dialog.text} onClose={() => setDialog(null)} onImport={importTable} />}
-      {dialog?.kind === 'export' && figure && <ExportDialog projectId={id} figure={figure} flush={flush} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'export' && figure && <ExportDialog projectId={id} figure={figure} figures={project.figures} flush={flush} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'ai' && <AIDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === 'confirm' && <Confirm title={dialog.title} body={dialog.body} danger onConfirm={dialog.run} onClose={() => setDialog(null)} />}
     </div>
