@@ -49,7 +49,7 @@ Plotsmith also includes a **Model Context Protocol (MCP) server**. Claude and ot
 | **Data** | Spreadsheet editor with copy and paste from Excel, Numbers and Google Sheets. Imports CSV, TSV and text files; detects delimiters, header rows, units in headers like `Time (s)`, European decimal commas and GB18030-encoded files from Chinese Excel. Column statistics (n, mean, SD, SEM, median, range). |
 | **Projects** | Autosave, undo and redo, one `.plotsmith` file per project (plain JSON). |
 | **Languages** | English and Simplified Chinese. |
-| **AI** | Built-in MCP server with 16 tools. See below. |
+| **AI** | Built-in MCP server with 19 tools. See below. |
 
 <table>
   <tr>
@@ -156,7 +156,7 @@ Requirements: Node.js 22.18 or newer; for the desktop app also Rust (stable).
 git clone https://github.com/will21133/plotsmith.git
 cd plotsmith
 npm install
-npm test          # 70 tests, including NIST accuracy checks and an MCP session
+npm test          # 101 tests, including NIST accuracy checks and an MCP session
 npm run app       # opens Plotsmith in your browser at http://127.0.0.1:5188
 npm run desktop   # macOS app and disk image
 npm run desktop:win   # Windows installer (run on Windows)
