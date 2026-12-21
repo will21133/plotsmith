@@ -38,6 +38,9 @@ test('log axes over one to three decades end at a minor tick, not a whole decade
   const s = makeScale({ dataMin: 2, dataMax: 300, min: null, max: null, log: true, pad: false, includeZero: false, target: 5 });
   assert.equal(s.min, 2);
   assert.equal(s.max, 300);
+  const nearDecade = makeScale({ dataMin: 0.0177, dataMax: 9, min: null, max: null, log: true, pad: false, includeZero: false, target: 5 });
+  assert.equal(nearDecade.min, 0.01);
+  assert.equal(nearDecade.max, 10);
   const wide = makeScale({ dataMin: 2, dataMax: 3e5, min: null, max: null, log: true, pad: false, includeZero: false, target: 5 });
   assert.equal(wide.min, 1);
   assert.equal(wide.max, 1e6);

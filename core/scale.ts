@@ -156,8 +156,18 @@ export function makeScale(r: RangeRequest): AxisScale {
           const m = Math.ceil(v / 10 ** e - 1e-9);
           return m >= 10 ? 10 ** (e + 1) : m * 10 ** e;
         };
-        if (r.min === null) min = down(10 ** (llo - pad));
-        if (r.max === null) max = up(10 ** (lhi + pad));
+        // …but a whole decade when it is close (within a factor of ~1.6), so the ends are labelled
+        const near = 0.2;
+        if (r.min === null) {
+          const d = down(10 ** (llo - pad));
+          const dec = 10 ** Math.floor(Math.log10(d) + 1e-9);
+          min = Math.log10(d) - Math.log10(dec) <= near ? dec : d;
+        }
+        if (r.max === null) {
+          const u = up(10 ** (lhi + pad));
+          const dec = 10 ** Math.ceil(Math.log10(u) - 1e-9);
+          max = Math.log10(dec) - Math.log10(u) <= near ? dec : u;
+        }
       } else {
         if (r.min === null) min = 10 ** (llo - pad - 0.02);
         if (r.max === null) max = 10 ** (lhi + pad + 0.02);
