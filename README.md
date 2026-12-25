@@ -164,6 +164,10 @@ npm run desktop:win   # Windows installer (run on Windows)
 
 Project layout: `core/` data model, renderer, fitting and statistics (pure TypeScript, shared by everything); `app/` local service, PDF and PNG export; `mcp/` MCP server; `web/` React interface; `src-tauri/` desktop shell.
 
+## Related tools
+
+From the same author, all free and open source ([website](https://will21133.github.io)): [Semsmith](https://github.com/will21133/semsmith) (structural equation models) · [Qualsmith](https://github.com/will21133/qualsmith) (interviews and qualitative coding) · [Powersmith](https://github.com/will21133/powersmith) (sample size and power) · [DOEsmith](https://github.com/will21133/doesmith) (design of experiments, response surfaces) · [Effismith](https://github.com/will21133/effismith) (efficiency analysis, DEA) · [Tidysmith](https://github.com/will21133/tidysmith) (data cleaning) · [Tracesmith](https://github.com/will21133/tracesmith) (numbers from chart images) · [Phylo Studio](https://github.com/will21133/phylo-studio) (phylogenetic trees).
+
 ## Contributing
 
 Bug reports and feature requests are welcome in [Issues](https://github.com/will21133/plotsmith/issues). Please include the figure settings or a small data file that shows the problem. Pull requests should keep `npm test` and `npm run typecheck` passing.

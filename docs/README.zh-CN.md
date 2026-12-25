@@ -76,6 +76,10 @@ AI 可以使用 19 个工具：创建项目、导入数据、描述数据、创�
 **能直接打开 Excel 文件吗？**
 可以在 Excel 中复制单元格后粘贴到 Plotsmith，或另存为 CSV。直接读取 `.xlsx` 已在计划中。
 
+## 相关工具
+
+同一作者的其他免费开源软件（[网站](https://will21133.github.io/zh/)）：[Semsmith](https://github.com/will21133/semsmith)（结构方程模型）、[Qualsmith](https://github.com/will21133/qualsmith)（访谈与质性编码）、[Powersmith](https://github.com/will21133/powersmith)（样本量与功效）、[DOEsmith](https://github.com/will21133/doesmith)（试验设计与响应面）、[Effismith](https://github.com/will21133/effismith)（效率分析 DEA）、[Tidysmith](https://github.com/will21133/tidysmith)（数据清洗）、[Tracesmith](https://github.com/will21133/tracesmith)（从图表图片取数）、[Phylo Studio](https://github.com/will21133/phylo-studio)（系统发育树）。
+
 ## 许可证
 
 [GNU 通用公共许可证 v3.0 或更高版本](../LICENSE)。
