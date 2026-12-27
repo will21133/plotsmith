@@ -49,6 +49,7 @@ You can check them. NIST, the US standards institute, publishes data sets with c
 | Mac with an M-series chip | [`…_arm64.dmg`](https://github.com/will21133/plotsmith/releases/latest) |
 | Mac with Intel | [`…_x86_64.dmg`](https://github.com/will21133/plotsmith/releases/latest) |
 | Windows 10 or 11 | [`…_x64-setup.exe`](https://github.com/will21133/plotsmith/releases/latest) |
+| Linux (Ubuntu 22.04 or newer) | [`….deb` or `….AppImage`](https://github.com/will21133/plotsmith/releases/latest) |
 
 Your computer will warn you the first time, because I have not bought a developer certificate. On a Mac, open **System Settings → Privacy & Security** and choose **Open Anyway**. On Windows, **More info → Run anyway**. If that makes you uneasy, the installers are built in public by [GitHub Actions](https://github.com/will21133/plotsmith/actions) from the code you see here, or you can run it from source (below).
 

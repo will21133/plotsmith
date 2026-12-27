@@ -1,7 +1,7 @@
 // Project editor: sidebar, data grid or figure, property panel. Autosaves and picks up
 // changes made by an AI assistant through MCP.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, Download, FileUp, MoreHorizontal, Plus, Redo2, Sparkles, Table2, Undo2, ChartScatter } from 'lucide-react';
+import { ChevronLeft, Download, FileUp, MoreHorizontal, Plus, Redo2, Table2, Undo2, ChartScatter, Plug } from 'lucide-react';
 import { newId, SERIES_KINDS, type Figure, type Project, type SeriesKind, type Sheet } from '../../core/model.ts';
 import { quickFigure, removeColumn, removeSheet, uniqueName, withStyle } from '../../core/ops.ts';
 import { sheetFromTable } from '../../core/table.ts';
@@ -376,7 +376,7 @@ export function Editor({ id, onBack }: { id: string; onBack: () => void }) {
         <span className="spacer" />
         <span className={`save-status ${status}`}>{status === 'saving' ? t('saving') : status === 'error' ? t('saveFailed') : t('saved')}</span>
         <button type="button" className="tb-btn" onClick={() => setDialog({ kind: 'ai' })}>
-          <Sparkles size={15} />
+          <Plug size={15} />
           {t('connectAI')}
         </button>
         <button type="button" className="tb-btn lang" onClick={() => setLang(getLang() === 'zh' ? 'en' : 'zh')} title={t('language')}>

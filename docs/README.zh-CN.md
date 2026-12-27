@@ -35,7 +35,7 @@
 
 ## 安装
 
-在[下载页](https://github.com/will21133/plotsmith/releases/latest)选文件：M 系列芯片的 Mac 用 `arm64.dmg`，Intel 的 Mac 用 `x86_64.dmg`，Windows 10 / 11 用 `x64-setup.exe`。
+在[下载页](https://github.com/will21133/plotsmith/releases/latest)选文件：M 系列芯片的 Mac 用 `arm64.dmg`，Intel 的 Mac 用 `x86_64.dmg`，Windows 10 / 11 用 `x64-setup.exe`。Linux 有 `.deb`（Ubuntu 22.04 或更新）和 `.AppImage`。
 
 第一次打开时系统会警告，因为我没有买开发者证书。Mac 请到“系统设置 → 隐私与安全性”点“仍要打开”；Windows 点“更多信息 → 仍要运行”。不放心的话，安装包是 [GitHub Actions](https://github.com/will21133/plotsmith/actions) 用这里的代码公开构建的，也可以从源码运行。
 
