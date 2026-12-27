@@ -82,7 +82,7 @@ If you use Claude or another assistant that supports MCP, it can draw in Plotsmi
 | **Data** | Spreadsheet editor with copy and paste from Excel, Numbers and Google Sheets. Imports CSV, TSV and text files; detects delimiters, header rows, units in headers like `Time (s)`, European decimal commas and GB18030-encoded files from Chinese Excel. Column statistics (n, mean, SD, SEM, median, range). |
 | **Projects** | Autosave, undo and redo, one `.plotsmith` file per project (plain JSON). |
 | **Languages** | English and Simplified Chinese. |
-| **AI** | Built-in MCP server with 19 tools. See below. |
+| **AI** | Built-in MCP server with 19 tools. |
 
 </details>
 
