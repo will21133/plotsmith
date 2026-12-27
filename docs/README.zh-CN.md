@@ -1,18 +1,60 @@
-# Plotsmith：免费开源的科研绘图与曲线拟合软件
+# Plotsmith
 
-**Plotsmith 是一款免费、开源的科研绘图软件，支持 Mac 和 Windows，可以做出直接用于论文投稿的图，并内置 MCP 接口，让 Claude 等 AI 助手直接帮你作图。** 适合需要 Origin、GraphPad Prism 替代品的学生和研究者。
+从 Excel 复制一张表粘贴进来，就能得到可以放进论文的图：误差棒、拟合线、毫米尺寸、矢量 PDF。免费，Mac 和 Windows 都能用。
 
-[下载](https://github.com/will21133/plotsmith/releases/latest) · [English](../README.md)
+[**下载**](https://github.com/will21133/plotsmith/releases/latest) · [English](../README.md)
 
-![Plotsmith 界面](images/screenshot.jpg)
+![粘贴六组测量数据，画散点图，加线性拟合，导出](images/demo-zh.gif)
 
-## 它能做什么
+从头到尾就这几步。名为“标准差”的那一列自动变成了误差棒，图宽 85 毫米，正好是期刊的一栏，字号 8 磅。
 
-从 Excel 复制数据粘贴进来，或者打开 CSV 文件，选一种图，在右侧面板里调整，需要的话加一条拟合曲线，然后按期刊要求的尺寸导出**矢量 PDF、SVG 或 300–1200 dpi 的 PNG**。
+做它是因为 Origin 只有 Windows 版，还要花钱；Excel 的图要改很久才能见人；matplotlib 又得为每个小改动写代码。
 
-适合实验报告、课程设计、毕业论文和期刊论文里最常见的图：标准曲线、带误差棒的测量数据、分组比较、数据分布。完全离线使用，不需要注册账号，每个项目保存为一个文件。
+## 能画什么
 
-## 功能
+散点图、折线图、分组柱状图、直方图、箱线图。拟合有直线、多项式、指数、幂函数、对数和高斯，都给出标准误差和 R²。
+
+![带线性拟合的散点图](images/scatter-fit.png)
+
+![中文标签的柱状图](images/zh-bar.png)
+
+**做不了的**：统计检验、三维图、热图、等高线图。打不开 Origin 文件，也还不能直接读 `.xlsx`，请从 Excel 里复制粘贴。需要这些的话，可以看看 [LabPlot](https://labplot.org)（免费，功能更多）、Origin 或 Prism。
+
+## 拟合结果可信吗
+
+可以自己核对。美国国家标准与技术研究院（NIST）公布了一批带认证答案的数据集，专门用来检验这件事。用 Plotsmith 拟合其中两个：
+
+| 数据集 | | Plotsmith | NIST |
+|---|---|---|---|
+| Norris，直线 | 斜率 | 1.002116818020 | 1.00211681802045 |
+| | 斜率的标准误差 | 0.000429796848 | 0.000429796848199937 |
+| DanWood，幂函数 | 系数 | 0.7688622618 | 0.76886226176 |
+| | 指数 | 3.8604055871 | 3.8604055871 |
+
+[测试代码](../tests/fit-nist.test.ts)里有十二个这样的数据集，每次改动都会重跑，其中三个（Thurber、MGH09、BoxBOD）是公认难收敛的。
+
+## 安装
+
+在[下载页](https://github.com/will21133/plotsmith/releases/latest)选文件：M 系列芯片的 Mac 用 `arm64.dmg`，Intel 的 Mac 用 `x86_64.dmg`，Windows 10 / 11 用 `x64-setup.exe`。
+
+第一次打开时系统会警告，因为我没有买开发者证书。Mac 请到“系统设置 → 隐私与安全性”点“仍要打开”；Windows 点“更多信息 → 仍要运行”。不放心的话，安装包是 [GitHub Actions](https://github.com/will21133/plotsmith/actions) 用这里的代码公开构建的，也可以从源码运行。
+
+不用联网，不用注册。项目就是“文稿/Plotsmith”里的普通文件。
+
+## 让 AI 来画
+
+如果你在用 Claude 这类支持 MCP 的助手，可以直接说“把 hooke.csv 画成散点图，SD 作误差棒，加直线拟合，按单栏导出”。它的每一步你都能在窗口里看到，也能撤销。[怎么连接](ai-assistants.zh-CN.md)。不用 AI 也不影响任何功能。
+
+## 常见问题
+
+**期刊收这种 PDF 吗？** 文字已经转成轮廓，在哪里打开都一样，不会缺字体。如果期刊要位图，就导出 600 或 1200 dpi 的 PNG。
+
+**中文标签、上下标可以吗？** 可以。上下标写成 `H_2O`、`m^2`、`s^{-1}`。
+
+**做完了吗？** 没有，现在是早期版本（0.1），上面那几种图能画好。哪里卡住了，欢迎[提 issue](https://github.com/will21133/plotsmith/issues)，中文就行。
+
+<details>
+<summary><b>完整功能清单</b></summary>
 
 - **图的类型**：散点图、折线图、点线图、柱状图（可分组）、直方图、箱线图；一张图可以放多组数据。
 - **误差棒**：纵向和横向，来自任意一列（标准差、标准误、置信区间）；名为 SD、SE、error、标准差的列会自动识别为误差。
@@ -26,55 +68,22 @@
 - **项目**：自动保存、撤销和重做，一个项目就是一个 `.plotsmith` 文件。
 - **界面语言**：简体中文和英文。
 
-## 下载安装
+</details>
 
-在 [最新版本](https://github.com/will21133/plotsmith/releases/latest) 页面下载：
+## 从源码运行
 
-- **macOS**（Apple 芯片和 Intel）：下载 `.dmg`，打开后把 Plotsmith 拖进“应用程序”。软件暂未经过苹果公证，第一次打开时请右键点击 Plotsmith，选择“打开”。
-- **Windows 10 / 11**：下载 `Plotsmith_x.y.z_x64-setup.exe`，为当前用户安装，不需要管理员权限。
+需要 Node.js 22.18 或更新版本。
 
-每个 Windows 版本发布前，都会在 GitHub Actions 上自动安装、启动，并完成导入数据、绘制所有类型的图、导出 PDF/PNG/SVG 的自检。
-
-## 让 AI 帮你作图（MCP）
-
-在 Plotsmith 里点击 **连接 AI**，会显示适用于你电脑的完整配置。以 Claude 桌面版为例，在“设置 → 开发者 → 编辑配置”中加入：
-
-```json
-{
-  "mcpServers": {
-    "plotsmith": {
-      "command": "/Applications/Plotsmith.app/Contents/Resources/resources/node",
-      "args": ["/Applications/Plotsmith.app/Contents/Resources/resources/server/mcp.mjs"]
-    }
-  }
-}
+```bash
+git clone https://github.com/will21133/plotsmith.git
+cd plotsmith && npm install
+npm run app     # 在浏览器里打开
+npm test
 ```
 
-然后可以这样说：
+## 怎么做出来的
 
-> 把桌面上的 hooke.csv 导入 Plotsmith，画伸长量对质量的散点图，用 SD 列作误差棒，加线性拟合，按单栏尺寸导出 PDF 到桌面。
-
-AI 可以使用 19 个工具：创建项目、导入数据、描述数据、创建和修改图、增删数据系列、曲线拟合、查看图片（返回 PNG 让 AI 自己检查）、导出文件。AI 和软件使用同一个项目文件夹，AI 做的修改一秒内就会出现在打开的窗口里，并且都可以撤销。
-
-## 常见问题
-
-**Mac 上有没有免费的 Origin 替代软件？**
-有。Plotsmith 免费、开源，原生支持 macOS（Apple 芯片和 Intel）和 Windows。Origin 本身只支持 Windows。
-
-**能代替 GraphPad Prism 画带误差棒的柱状图吗？**
-分组柱状图、带误差棒的散点图、直方图和箱线图都可以。Plotsmith 目前不做方差分析等统计检验。
-
-**投稿用的图怎么导出？**
-选择尺寸预设（单栏宽 85 mm），字号保持 7–9 pt，导出 PDF。PDF 是矢量格式，文字已转为轮廓，期刊普遍接受，任意放大都清晰。如果期刊要求位图，导出 600 dpi 的 PNG。
-
-**拟合结果准确吗？**
-线性和多项式拟合使用 Householder QR 分解，非线性拟合使用 Levenberg–Marquardt 算法。测试用 NIST StRD 的认证值检查参数、标准误差和残差平方和。
-
-**数据存在哪里？需要联网吗？**
-完全离线。项目保存在“文稿/Plotsmith”文件夹中，不会上传任何数据。
-
-**能直接打开 Excel 文件吗？**
-可以在 Excel 中复制单元格后粘贴到 Plotsmith，或另存为 CSV。直接读取 `.xlsx` 已在计划中。
+我是学生，开发时大量借助了 AI 编程工具，提交记录里都看得到。所以数字不能靠“相信我”，要拿 NIST 的答案来对。
 
 ## 相关工具
 
@@ -82,4 +91,4 @@ AI 可以使用 19 个工具：创建项目、导入数据、描述数据、创�
 
 ## 许可证
 
-[GNU 通用公共许可证 v3.0 或更高版本](../LICENSE)。
+[GPL-3.0](../LICENSE)。写论文用到了的话，可以按[这个文件](../CITATION.cff)引用。
