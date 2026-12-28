@@ -1,4 +1,4 @@
-# Plotsmith
+# Plotsmith：科研绘图和曲线拟合
 
 从 Excel 复制一张表粘贴进来，就能得到可以放进论文的图：误差棒、拟合线、毫米尺寸、矢量 PDF。免费，Mac 和 Windows 都能用。
 

@@ -1,4 +1,4 @@
-# Plotsmith
+# Plotsmith: scientific plots with error bars and curve fits
 
 Paste a table from Excel and get a figure you can put in a paper: error bars, fitted line, right size in millimetres, vector PDF. Free, for Mac and Windows.
 
