@@ -102,6 +102,16 @@ export const compareSchema = z.object({
   which: z.enum(['significant', 'all', 'first']).default('significant'),
 });
 
+/** A page that shows other figures of the project side by side */
+export const panelSchema = z.object({
+  figures: z.array(id).max(24).default([]),
+  columns: z.number().int().min(1).max(8).default(2),
+  labels: z.enum(['A', 'a', '(a)', 'none']).default('A'),
+  labelSize: z.number().min(4).max(48).default(12),
+  /** Space between the figures in mm */
+  gap: z.number().min(0).max(50).default(4),
+});
+
 export const figureSchema = z.object({
   id,
   name: text(200),
@@ -121,6 +131,7 @@ export const figureSchema = z.object({
   y: axisSchema.default(() => axisSchema.parse({})),
   /** Test between the groups of a mean or box plot, drawn as brackets; calculated anew whenever the data change */
   compare: compareSchema.nullable().default(null),
+  panels: panelSchema.nullable().default(null),
   series: z.array(seriesSchema).max(100).default([]),
 });
 
@@ -135,6 +146,7 @@ export const projectSchema = z.object({
 export type Cell = z.infer<typeof cellSchema>;
 export type Column = z.infer<typeof columnSchema>;
 export type Sheet = z.infer<typeof sheetSchema>;
+export type PanelSpec = z.infer<typeof panelSchema>;
 export type CompareSpec = z.infer<typeof compareSchema>;
 export type Axis = z.infer<typeof axisSchema>;
 export type Series = z.infer<typeof seriesSchema>;

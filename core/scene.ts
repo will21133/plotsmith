@@ -15,6 +15,8 @@ export interface PathPrim {
   cap?: 'butt' | 'round' | 'square';
   join?: 'miter' | 'round';
   clip?: boolean;
+  /** Clip to this rectangle instead of the scene's own plot area */
+  clipTo?: { x: number; y: number; w: number; h: number };
   /** Layer name in SVG output */
   group?: string;
 }
@@ -28,6 +30,8 @@ export interface CirclePrim {
   fill: string | null;
   width: number;
   clip?: boolean;
+  /** Clip to this rectangle instead of the scene's own plot area */
+  clipTo?: { x: number; y: number; w: number; h: number };
   group?: string;
 }
 
@@ -51,7 +55,7 @@ export interface TextPrim {
 export type Prim = PathPrim | CirclePrim | TextPrim;
 
 export interface Region {
-  kind: 'plot' | 'x' | 'y' | 'legend' | 'title' | 'series';
+  kind: 'plot' | 'x' | 'y' | 'legend' | 'title' | 'series' | 'panel';
   id?: string;
   x: number;
   y: number;

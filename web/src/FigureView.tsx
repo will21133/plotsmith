@@ -4,7 +4,7 @@ import { Minus, Plus } from 'lucide-react';
 import type { Figure, Project } from '../../core/model.ts';
 import { renderFigure } from '../../core/render.ts';
 import { sceneToSvg } from '../../core/svg.ts';
-import type { Region, Scene } from '../../core/scene.ts';
+import { MM, type Region, type Scene } from '../../core/scene.ts';
 import { t, useLang } from './i18n.ts';
 
 export function useScene(project: Project, figure: Figure | null): Scene | null {
@@ -52,11 +52,11 @@ export function FigureView({ figure, scene, onPick }: { figure: Figure; scene: S
               ))}
           </svg>
         </div>
-        {figure.series.length === 0 && <div className="canvas-note">{t('emptyFigure')}</div>}
+        {figure.series.length === 0 && !figure.panels && <div className="canvas-note">{t('emptyFigure')}</div>}
       </div>
       <footer className="figure-foot">
         <span className="muted">
-          {figure.width} × {figure.height} mm
+          {Math.round((scene.width / MM) * 10) / 10} × {Math.round((scene.height / MM) * 10) / 10} mm
         </span>
         {scene.warnings.length > 0 && (
           <span className="warn" title={scene.warnings.map((w) => (lang === 'zh' ? w.zh : w.en)).join('\n')}>
@@ -87,6 +87,8 @@ function regionTitle(r: Region): string {
       return t('yAxis');
     case 'legend':
       return t('legend');
+    case 'panel':
+      return t('openFigure');
     case 'title':
       return t('title');
     case 'series':

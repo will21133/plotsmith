@@ -14,6 +14,7 @@ import {
   MARKERS,
   PALETTES,
   SERIES_KINDS,
+  panelSchema,
   SIZE_PRESETS,
   UserError,
   emptyProject,
@@ -26,6 +27,7 @@ import {
 } from '../core/model.ts';
 import { parseTable, sheetFromColumns, sheetFromTable } from '../core/table.ts';
 import { workbook } from '../app/xlsx.ts';
+import { figureSize } from '../core/panels.ts';
 import { comparisonReport, TESTS } from '../core/compare.ts';
 import { DEFAULT_STYLE_ASPECTS, describeSheet, figureSpec, fitFromSpec, makeSeries, patchFigure, patchSeries, projectOutline, quickFigure, removeSheet, STYLE_ASPECTS, uniqueName, withStyle, type SeriesSpec, type StyleAspect } from '../core/ops.ts';
 import { fitModel, MODEL_INFO } from '../core/fit.ts';
@@ -221,7 +223,7 @@ export function createMcpServer(store: Store): McpServer {
     const scene = renderFigure(p, f);
     const colName = (s: Figure['series'][number]) => p.sheets.find((x) => x.id === s.sheetId)?.columns.find((c) => c.id === s.y)?.name ?? '';
     return {
-      figure: { id: f.id, name: f.name, size_mm: [f.width, f.height], series: f.series.map((s) => ({ id: s.id, kind: s.kind, label: s.label || colName(s) })) },
+      figure: { id: f.id, name: f.name, size_mm: figureSize(p, f), series: f.series.map((s) => ({ id: s.id, kind: s.kind, label: s.label || colName(s) })) },
       ...(requestedName && requestedName !== f.name ? { note: `A figure named "${requestedName}" already exists, so this one is "${f.name}".` } : {}),
       fits: scene.fits.map((x) => fitSummary(x.result, x.label)),
       ...(scene.groups.length ? { groups: scene.groups } : {}),
@@ -382,6 +384,39 @@ export function createMcpServer(store: Store): McpServer {
   );
 
   server.registerTool(
+    'combine_figures',
+    {
+      title: 'Several figures on one page',
+      description: 'Put figures of the project side by side on one page with letters A, B, C, as journals ask for. The page is a figure of its own: render_figure and export_figure work on it, and it follows every change of its parts. Figures keep their size and font size; for a double column of about 180 mm use two figures of 85 to 88 mm. Give page to change an existing page.',
+      inputSchema: {
+        project_id: pid,
+        figures: z.array(z.string()).min(1).max(24).optional().describe('Figure ids or names in reading order (needed for a new page)'),
+        page: z.string().optional().describe('Id or name of an existing page to change'),
+        name: z.string().max(200).optional(),
+        columns: z.number().int().min(1).max(8).optional().describe('Figures per row (default 2)'),
+        labels: z.enum(['A', 'a', '(a)', 'none']).optional(),
+        label_size: z.number().min(4).max(48).optional().describe('In points (default 12)'),
+        gap_mm: z.number().min(0).max(50).optional(),
+      },
+    },
+    wrap((a: { project_id: string; figures?: string[]; page?: string; name?: string; columns?: number; labels?: 'A' | 'a' | '(a)' | 'none'; label_size?: number; gap_mm?: number }) =>
+      edit(a.project_id, (p) => {
+        const old = a.page ? findFigure(p, a.page) : null;
+        if (old && !old.panels) throw new UserError(`"${old.name}" is a single figure, not a page.`);
+        const parts = a.figures?.map((r) => findFigure(p, r));
+        const nested = parts?.find((f) => f.panels);
+        if (nested) throw new UserError(`"${nested.name}" is a page itself and cannot be put on another page.`);
+        if (!old && !parts) throw new UserError('Give the figures for the new page.');
+        const panels = panelSchema.parse({ ...(old?.panels ?? {}), ...(parts ? { figures: [...new Set(parts.map((f) => f.id))] } : {}), ...(a.columns ? { columns: a.columns } : {}), ...(a.labels ? { labels: a.labels } : {}), ...(a.label_size ? { labelSize: a.label_size } : {}), ...(a.gap_mm !== undefined ? { gap: a.gap_mm } : {}) });
+        const others = p.figures.filter((f) => f.id !== old?.id).map((f) => f.name);
+        const fig = figureSchema.parse({ ...(old ?? { id: newId('fig') }), name: a.name ? uniqueName(others, a.name) : old?.name ?? uniqueName(others, 'Page'), panels });
+        const next = { ...p, figures: old ? p.figures.map((f) => (f.id === fig.id ? fig : f)) : [...p.figures, fig] };
+        return { project: next, result: figureResult(next, fig.id, a.name) };
+      }),
+    ),
+  );
+
+  server.registerTool(
     'update_figure',
     {
       title: 'Update figure',
@@ -529,6 +564,7 @@ export function createMcpServer(store: Store): McpServer {
     wrap(({ project_id, from_figure, to_figures, include, exclude }: { project_id: string; from_figure: string; to_figures?: string[]; include?: StyleAspect[]; exclude?: StyleAspect[] }) =>
       edit(project_id, (p) => {
         const src = findFigure(p, from_figure);
+        if (src.panels) throw new UserError(`"${src.name}" is a page; copy the style of one of its figures instead.`);
         const targets = new Set((to_figures ?? p.figures.filter((f) => f.id !== src.id).map((f) => f.id)).map((r) => findFigure(p, r).id));
         targets.delete(src.id);
         const aspects = (include ?? DEFAULT_STYLE_ASPECTS).filter((x) => !exclude?.includes(x));
@@ -636,7 +672,7 @@ export function createMcpServer(store: Store): McpServer {
         const f = findFigure(p, ref);
         const r = exportFigure(p, f.id, 'png', { dpi: dpi ?? 150 });
         content.push({ type: 'image' as const, data: (r.data as Buffer).toString('base64'), mimeType: 'image/png' });
-        content.push({ type: 'text' as const, text: JSON.stringify({ figure: f.name, size_mm: [f.width, f.height], warnings: r.warnings.map((w) => w.en) }) });
+        content.push({ type: 'text' as const, text: JSON.stringify({ figure: f.name, size_mm: figureSize(p, f), warnings: r.warnings.map((w) => w.en) }) });
       }
       return { content };
     }),

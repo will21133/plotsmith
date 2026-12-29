@@ -20,6 +20,7 @@ import {
 } from './model.ts';
 import { columnHeader } from './table.ts';
 import { summarize } from './stats.ts';
+import { figureSize, members } from './panels.ts';
 import { num } from './model.ts';
 
 export function fitFromSpec(f: NonNullable<SeriesSpec['fit']>) {
@@ -77,8 +78,9 @@ export function figureSpec(p: Project, ref: string) {
     id: f.id,
     name: f.name,
     title: f.title,
-    width_mm: f.width,
-    height_mm: f.height,
+    width_mm: figureSize(p, f)[0],
+    height_mm: figureSize(p, f)[1],
+    ...(f.panels ? { page_of: members(p, f).map((x) => x.name), columns: f.panels.columns, labels: f.panels.labels } : {}),
     font_family: f.fontFamily,
     font_size: f.fontSize,
     axis_width: f.axisWidth,
@@ -343,7 +345,7 @@ export function projectOutline(p: Project) {
   return {
     name: p.name,
     sheets: p.sheets.map((s) => ({ id: s.id, name: s.name, rows: rowCount(s), columns: s.columns.map((c) => columnHeader(c)) })),
-    figures: p.figures.map((f) => ({ id: f.id, name: f.name, size_mm: [f.width, f.height], series: f.series.map((s) => `${s.kind}: ${s.label || describeCol(p, s)}`) })),
+    figures: p.figures.map((f) => ({ id: f.id, name: f.name, size_mm: figureSize(p, f), ...(f.panels ? { page_of: members(p, f).map((x) => x.name) } : {}), series: f.series.map((s) => `${s.kind}: ${s.label || describeCol(p, s)}`) })),
   };
 }
 

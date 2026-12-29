@@ -23,7 +23,7 @@ export function pathData(d: PathCmd[]): string {
     .join('');
 }
 
-function prim(p: Prim): string {
+function prim(p: Prim, family?: string): string {
   switch (p.t) {
     case 'path': {
       const a = [`d="${pathData(p.d)}"`, `fill="${p.fill ?? 'none'}"`];
@@ -47,7 +47,7 @@ function prim(p: Prim): string {
       const anchor = p.anchor === 'start' ? '' : ` text-anchor="${p.anchor}"`;
       // A single plain run is one text element; mixed runs (super/subscripts, CJK) flow with relative shifts
       if (p.runs.length === 1 && p.runs[0].dy === 0 && p.runs[0].size === base) {
-        return `<text x="${r2(p.x)}" y="${r2(p.y)}" font-size="${r2(base)}" fill="${p.color}"${anchor} xml:space="preserve"${tr}>${esc(p.runs[0].text)}</text>`;
+        return `<text x="${r2(p.x)}" y="${r2(p.y)}" font-size="${r2(base)}" fill="${p.color}"${p.family !== (family ?? p.family) ? ` font-family="${esc(FONT_STACK[p.family])}"` : ''}${anchor} xml:space="preserve"${tr}>${esc(p.runs[0].text)}</text>`;
       }
       let prev = 0;
       const spans = p.runs
@@ -57,7 +57,7 @@ function prim(p: Prim): string {
           return `<tspan${dy ? ` dy="${r2(dy)}"` : ''}${r.size !== base ? ` font-size="${r2(r.size)}"` : ''}>${esc(r.text)}</tspan>`;
         })
         .join('');
-      return `<text x="${r2(p.x)}" y="${r2(p.y)}" font-size="${r2(base)}" fill="${p.color}"${anchor} xml:space="preserve"${tr}>${spans}</text>`;
+      return `<text x="${r2(p.x)}" y="${r2(p.y)}" font-size="${r2(base)}" fill="${p.color}"${p.family !== (family ?? p.family) ? ` font-family="${esc(FONT_STACK[p.family])}"` : ''}${anchor} xml:space="preserve"${tr}>${spans}</text>`;
     }
   }
 }
@@ -81,11 +81,20 @@ export function sceneToSvg(scene: Scene, opts: SvgOptions = {}): string {
   if (opts.title) out.push(`<title>${esc(opts.title)}</title>`);
   const uid = slug(opts.id ?? Math.random().toString(36).slice(2, 8));
   const clipId = `plot-${uid}`;
-  out.push(`<defs><clipPath id="${clipId}"><rect x="${r2(clip.x)}" y="${r2(clip.y)}" width="${r2(clip.w)}" height="${r2(clip.h)}"/></clipPath></defs>`);
+  const main = scene.items.find((i) => i.t === 'text')?.family ?? 'sans';
+  const clips = [clip];
+  const clipOf = (p: Prim) => {
+    if (p.t === 'text' || !p.clip) return -1;
+    if (!p.clipTo) return 0;
+    const k = clips.indexOf(p.clipTo);
+    return k >= 0 ? k : clips.push(p.clipTo) - 1;
+  };
+  scene.items.forEach(clipOf);
+  out.push(`<defs>${clips.map((c, k) => `<clipPath id="${clipId}${k || ''}"><rect x="${r2(c.x)}" y="${r2(c.y)}" width="${r2(c.w)}" height="${r2(c.h)}"/></clipPath>`).join('')}</defs>`);
   if (opts.background !== false) out.push(`<rect width="100%" height="100%" fill="#FFFFFF"/>`);
   // Named layers (grid, series …, axes, labels, legend) for editing in Illustrator or Inkscape
   let group: string | undefined;
-  let inClip = false;
+  let inClip = -1;
   const used = new Map<string, number>();
   const open = (g: string) => {
     const base = `${slug(g)}-${uid}`;
@@ -94,21 +103,22 @@ export function sceneToSvg(scene: Scene, opts: SvgOptions = {}): string {
     out.push(`<g id="${esc(k > 1 ? `${base}-${k}` : base)}">`);
   };
   for (const p of scene.items) {
-    const c = p.t !== 'text' && !!p.clip;
+    const c = clipOf(p);
     if (p.group !== group) {
-      if (inClip) out.push('</g>');
-      inClip = false;
+      if (inClip >= 0) out.push('</g>');
+      inClip = -1;
       if (group !== undefined) out.push('</g>');
       group = p.group;
       if (group !== undefined) open(group);
     }
     if (c !== inClip) {
-      out.push(c ? `<g clip-path="url(#${clipId})">` : '</g>');
+      if (inClip >= 0) out.push('</g>');
+      if (c >= 0) out.push(`<g clip-path="url(#${clipId}${c || ''})">`);
       inClip = c;
     }
-    out.push(prim(p));
+    out.push(prim(p, main));
   }
-  if (inClip) out.push('</g>');
+  if (inClip >= 0) out.push('</g>');
   if (group !== undefined) out.push('</g>');
   out.push('</svg>');
   return out.join('\n');

@@ -165,7 +165,7 @@ export function savedToast(s: Saved) {
   toast(t('savedTo', { path: s.name }), 'info', { label: t('showInFolder'), run: () => api.reveal(s.path).catch(() => {}) });
 }
 
-export function ExportDialog({ projectId, figure, figures, flush, onClose }: { projectId: string; figure: Figure; figures: Figure[]; flush: () => Promise<void>; onClose: () => void }) {
+export function ExportDialog({ projectId, figure, size, figures, flush, onClose }: { projectId: string; figure: Figure; size: [number, number]; figures: Figure[]; flush: () => Promise<void>; onClose: () => void }) {
   const [scope, setScope] = useState<'one' | 'all'>('one');
   const [format, setFormat] = useState<'pdf' | 'svg' | 'png'>(() => (localStorage.getItem('plotsmith.format') as any) || 'pdf');
   const [dpi, setDpi] = useState<number>(() => Number(localStorage.getItem('plotsmith.dpi')) || 600);
@@ -225,7 +225,7 @@ export function ExportDialog({ projectId, figure, figures, flush, onClose }: { p
             <Segmented value={String(dpi)} options={['300', '600', '1200'].map((v) => ({ value: v, label: `${v} dpi` }))} onChange={(v) => setDpi(Number(v))} />
           </Row>
           <p className="muted small indent">
-            {px(figure.width)} × {px(figure.height)} px
+            {px(size[0])} × {px(size[1])} px
           </p>
         </>
       )}

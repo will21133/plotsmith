@@ -150,7 +150,7 @@ export function sceneToPdf(scene: Scene, opts: PdfOptions = {}): Buffer {
   ops.push(`1 0 0 -1 0 ${n(H)} cm`);
   ops.push('1 1 1 rg', `0 0 ${n(W)} ${n(H)} re f`);
   const clip = scene.clip;
-  let inClip = false;
+  let inClip: typeof clip | null = null;
 
   const drawPrim = (p: Prim) => {
     if (p.t === 'path' || p.t === 'circle') {
@@ -247,9 +247,10 @@ export function sceneToPdf(scene: Scene, opts: PdfOptions = {}): Buffer {
   };
 
   for (const p of scene.items) {
-    const c = p.t !== 'text' && !!p.clip;
+    const c = p.t !== 'text' && p.clip ? (p.clipTo ?? clip) : null;
     if (c !== inClip) {
-      ops.push(c ? `q ${n(clip.x)} ${n(clip.y)} ${n(clip.w)} ${n(clip.h)} re W n` : 'Q');
+      if (inClip) ops.push('Q');
+      if (c) ops.push(`q ${n(c.x)} ${n(c.y)} ${n(c.w)} ${n(c.h)} re W n`);
       inClip = c;
     }
     drawPrim(p);

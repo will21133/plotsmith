@@ -3,6 +3,7 @@ import { isTextColumn, num, type Column, type Figure, type Project, type Series,
 import { categoryScale, makeScale, type AxisScale } from './scale.ts';
 import { layoutText, textWidth, type FontFamily } from './text.ts';
 import { boxStats, histogram, quantile, type BoxStats } from './stats.ts';
+import { renderPanels } from './panels.ts';
 import { compareGroups, mean, pText, spread, stars, type Comparison } from './compare.ts';
 import { evalModel, fitModel, MODEL_INFO as MODEL_NAMES, type FitResult } from './fit.ts';
 import { MM, type PathCmd, type Prim, type Region, type Scene } from './scene.ts';
@@ -137,6 +138,7 @@ function resolveSeries(p: Project, f: Figure, warn: (en: string, zh: string) => 
 // ---------------- Main ----------------
 
 export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): Scene {
+  if (f.panels) return renderPanels(p, f, (x) => renderFigure(p, x, { lang: opts.lang }));
   // Automatic text ("Count", "fit") follows the figure's own language, not the interface's
   const texts = [f.title, f.x.label, f.y.label, ...f.series.map((s) => s.label)];
   for (const s of f.series) {

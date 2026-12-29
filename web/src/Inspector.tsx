@@ -1,5 +1,5 @@
 // Property panel for a figure: layout, axes, series and fit results.
-import { ArrowDown, ArrowUp, Copy, Plus, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Copy, Plus, Trash2, X } from 'lucide-react';
 import {
   FIT_MODELS,
   fitSchema,
@@ -13,11 +13,13 @@ import {
   compareSchema,
   type Axis,
   type CompareSpec,
+  type PanelSpec,
   type Figure,
   type FitModel,
   type Project,
   type Series,
 } from '../../core/model.ts';
+import { members, panelLabel } from '../../core/panels.ts';
 import { makeSeries } from '../../core/ops.ts';
 import { MODEL_INFO, fmtNum, type FitResult } from '../../core/fit.ts';
 import { isGrouped, paletteColors } from '../../core/render.ts';
@@ -35,6 +37,7 @@ export function Inspector({ project, figure, scene, update }: { project: Project
   const preset = SIZE_PRESETS.find((p) => p.width === figure.width && p.height === figure.height)?.id ?? 'custom';
   const colors = paletteColors(figure.palette, Math.max(1, figure.series.length));
 
+  if (figure.panels) return <PagePanel project={project} figure={figure} panels={figure.panels} onChange={(v) => update((f) => ({ ...f, panels: v }), 'page')} />;
   return (
     <div className="inspector" key={figure.id}>
       <Section title={t('layout')} id="sec-layout">
@@ -152,6 +155,62 @@ export function Inspector({ project, figure, scene, update }: { project: Project
           ))}
         </Section>
       )}
+    </div>
+  );
+}
+
+function PagePanel({ project, figure, panels: v, onChange }: { project: Project; figure: Figure; panels: PanelSpec; onChange: (v: PanelSpec) => void }) {
+  const set = <K extends keyof PanelSpec>(k: K, x: PanelSpec[K]) => onChange({ ...v, [k]: x });
+  const on = members(project, figure);
+  const rest = project.figures.filter((f) => !f.panels && !on.includes(f));
+  const move = (i: number, d: number) => {
+    const l = on.map((f) => f.id);
+    [l[i], l[i + d]] = [l[i + d], l[i]];
+    set('figures', l);
+  };
+  return (
+    <div className="inspector" key={figure.id}>
+      <Section title={t('pageFigures')} id="sec-page">
+        {on.map((f, i) => (
+          <div key={f.id} className="card-head">
+            <span className="page-letter">{panelLabel(i, v.labels) || i + 1}</span>
+            <span className="card-title">{f.name}</span>
+            <span className="spacer" />
+            <button type="button" className="icon-btn" disabled={i === 0} onClick={() => move(i, -1)} title={t('moveUp')} aria-label={`${t('moveUp')}: ${f.name}`}>
+              <ArrowUp size={13} />
+            </button>
+            <button type="button" className="icon-btn" disabled={i === on.length - 1} onClick={() => move(i, 1)} title={t('moveDown')} aria-label={`${t('moveDown')}: ${f.name}`}>
+              <ArrowDown size={13} />
+            </button>
+            <button type="button" className="icon-btn" onClick={() => set('figures', on.filter((x) => x !== f).map((x) => x.id))} title={t('remove')} aria-label={`${t('remove')}: ${f.name}`}>
+              <X size={13} />
+            </button>
+          </div>
+        ))}
+        {rest.map((f) => (
+          <button key={f.id} type="button" className="btn page-add" disabled={on.length >= 24} onClick={() => set('figures', [...on.map((x) => x.id), f.id])}>
+            <Plus size={13} />
+            {f.name}
+          </button>
+        ))}
+        <p className="muted small">{t('pageHint')}</p>
+      </Section>
+      <Section title={t('layout')} id="sec-layout">
+        <Row label={t('perRow')}>
+          <NumberInput value={v.columns} min={1} max={8} step={1} onChange={(x) => set('columns', Math.round(x ?? 2))} />
+        </Row>
+        <Row label={t('panelLabels')}>
+          <Segmented value={v.labels} options={[{ value: 'A', label: 'A' }, { value: 'a', label: 'a' }, { value: '(a)', label: '(a)' }, { value: 'none', label: t('none') }]} onChange={(x) => set('labels', x)} />
+        </Row>
+        {v.labels !== 'none' && (
+          <Row label={t('letterSize')}>
+            <NumberInput value={v.labelSize} min={4} max={48} step={1} suffix="pt" onChange={(x) => set('labelSize', x ?? 12)} />
+          </Row>
+        )}
+        <Row label={t('gap')}>
+          <NumberInput value={v.gap} min={0} max={50} step={1} suffix="mm" onChange={(x) => set('gap', x ?? 4)} />
+        </Row>
+      </Section>
     </div>
   );
 }

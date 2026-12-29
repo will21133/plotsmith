@@ -1209,3 +1209,15 @@ a {
 .paste::placeholder {
   font-family: -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
 }
+
+/* ---------- Page of several figures ---------- */
+.page-letter {
+  min-width: 18px;
+  font-weight: 600;
+}
+.page-add {
+  width: 100%;
+  margin-top: 6px;
+  justify-content: flex-start;
+  overflow: hidden;
+}

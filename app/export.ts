@@ -2,6 +2,7 @@
 import { createRequire } from 'node:module';
 import { findFigure, UserError, type Project } from '../core/model.ts';
 import { renderFigure } from '../core/render.ts';
+import { figureSize } from '../core/panels.ts';
 import { sceneToSvg } from '../core/svg.ts';
 import { sceneToPdf, systemFontFiles } from './pdf.ts';
 
@@ -82,7 +83,8 @@ export function exportFigure(p: Project, figureRef: string, format: ExportFormat
       return { data: sceneToSvg(scene, { title: f.name, id: f.id }), mime: 'image/svg+xml', ext: 'svg', warnings: scene.warnings };
     case 'png': {
       const dpi = Math.max(72, Math.min(1200, Math.round(opts.dpi ?? 300)));
-      const px = (f.width / 25.4) * dpi * ((f.height / 25.4) * dpi);
+      const [mmW, mmH] = figureSize(p, f);
+      const px = (mmW / 25.4) * dpi * ((mmH / 25.4) * dpi);
       if (px > 120e6) throw new UserError('The image would be too large. Lower the DPI or the figure size.', '图片太大，请降低分辨率或缩小图的尺寸。');
       return { data: setPngDpi(svgToPng(sceneToSvg(scene), dpi, f.fontFamily), dpi), mime: 'image/png', ext: 'png', warnings: scene.warnings };
     }

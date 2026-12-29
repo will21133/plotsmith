@@ -1,9 +1,10 @@
 // Project editor: sidebar, data grid or figure, property panel. Autosaves and picks up
 // changes made by an AI assistant through MCP.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, Download, FileUp, MoreHorizontal, Plus, Redo2, Table2, Undo2, ChartScatter, Plug } from 'lucide-react';
-import { newId, SERIES_KINDS, type Figure, type Project, type SeriesKind, type Sheet } from '../../core/model.ts';
+import { ChevronLeft, Download, FileUp, MoreHorizontal, Plus, Redo2, Table2, Undo2, ChartScatter, LayoutGrid, Plug } from 'lucide-react';
+import { figureSchema, newId, SERIES_KINDS, type Figure, type Project, type SeriesKind, type Sheet } from '../../core/model.ts';
 import { quickFigure, removeColumn, removeSheet, uniqueName, withStyle } from '../../core/ops.ts';
+import { figureSize, members } from '../../core/panels.ts';
 import { sheetFromTable } from '../../core/table.ts';
 import type { Region } from '../../core/scene.ts';
 import { api, ApiError } from './api.ts';
@@ -229,7 +230,8 @@ export function Editor({ id, onBack }: { id: string; onBack: () => void }) {
     try {
       let f = quickFigure(project, s, kind, cols[s.id] ?? []);
       // New figures take the look of the figure you were working on
-      const styleFrom = figure ?? project.figures[project.figures.length - 1];
+      const single = project.figures.filter((x) => !x.panels);
+      const styleFrom = figure && !figure.panels ? figure : single[single.length - 1];
       if (styleFrom) f = withStyle(f, styleFrom);
       update((p) => ({ ...p, figures: [...p.figures, f] }));
       setSel({ kind: 'figure', id: f.id });
@@ -249,8 +251,17 @@ export function Editor({ id, onBack }: { id: string; onBack: () => void }) {
     setSel({ kind: 'figure', id: copy.id });
   };
 
+  /** A page with the figures there are, to be rearranged in the panel on the right */
+  const newPage = () => {
+    const l = project!.figures.filter((f) => !f.panels).slice(0, 24);
+    const f = figureSchema.parse({ id: newId('fig'), name: uniqueName(project!.figures.map((x) => x.name), t('page')), panels: { figures: l.map((x) => x.id), columns: l.length > 4 ? 3 : 2 } });
+    update((p) => ({ ...p, figures: [...p.figures, f] }));
+    setSel({ kind: 'figure', id: f.id });
+  };
+
   const pick = (r: Region | null) => {
     if (!r) return;
+    if (r.kind === 'panel' && r.id) return setSel({ kind: 'figure', id: r.id });
     const target = r.kind === 'x' ? 'sec-x' : r.kind === 'y' ? 'sec-y' : r.kind === 'series' ? (r.id ? `card-${r.id}` : 'sec-series') : r.kind === 'legend' || r.kind === 'title' ? 'sec-layout' : null;
     const el = target ? document.getElementById(target) : null;
     if (el) {
@@ -369,7 +380,7 @@ export function Editor({ id, onBack }: { id: string; onBack: () => void }) {
           )}
           items={kindItems}
         />
-        <button type="button" className="tb-btn" disabled={!figure || figure.series.length === 0} onClick={() => setDialog({ kind: 'export' })}>
+        <button type="button" className="tb-btn" disabled={!figure || (figure.panels ? !members(project, figure).length : figure.series.length === 0)} onClick={() => setDialog({ kind: 'export' })}>
           <Download size={15} />
           {t('export')}
         </button>
@@ -429,20 +440,20 @@ export function Editor({ id, onBack }: { id: string; onBack: () => void }) {
                   <Plus size={14} />
                 </button>
               )}
-              items={kindItems}
+              items={[...kindItems, ...(project.figures.some((f) => !f.panels) ? [{ label: t('newPage'), icon: <LayoutGrid size={14} />, run: newPage }] : [])]}
             />
           </div>
           {project.figures.map((f) => (
             <SideItem
               key={f.id}
-              icon={<ChartScatter size={14} />}
+              icon={f.panels ? <LayoutGrid size={14} /> : <ChartScatter size={14} />}
               name={f.name}
               active={sel?.kind === 'figure' && sel.id === f.id}
               onClick={() => setSel({ kind: 'figure', id: f.id })}
               onRename={(v) => update((p) => ({ ...p, figures: p.figures.map((x) => (x.id === f.id ? { ...x, name: v } : x)) }))}
               actions={[
                 { label: t('duplicate'), run: () => duplicateFigure(f) },
-                { label: t('applyStyleAll'), run: () => applyStyleToAll(f) },
+                ...(f.panels ? [] : [{ label: t('applyStyleAll'), run: () => applyStyleToAll(f) }]),
                 { label: t('delete'), danger: true, run: () => setDialog({ kind: 'confirm', title: t('deleteFigureQ', { name: f.name }), run: () => update((p) => ({ ...p, figures: p.figures.filter((x) => x.id !== f.id) })) }) },
               ]}
             />
@@ -502,7 +513,7 @@ export function Editor({ id, onBack }: { id: string; onBack: () => void }) {
       </div>
 
       {dialog?.kind === 'import' && <ImportDialog initialText={dialog.text} onClose={() => setDialog(null)} onImport={importTable} />}
-      {dialog?.kind === 'export' && figure && <ExportDialog projectId={id} figure={figure} figures={project.figures} flush={flush} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'export' && figure && <ExportDialog projectId={id} figure={figure} size={figureSize(project, figure)} figures={project.figures} flush={flush} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'ai' && <AIDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === 'confirm' && <Confirm title={dialog.title} body={dialog.body} danger onConfirm={dialog.run} onClose={() => setDialog(null)} />}
     </div>
