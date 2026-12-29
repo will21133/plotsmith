@@ -174,7 +174,7 @@ export const looksNumeric = (raw: string, st: NumberStyle): boolean => !isMissin
 
 /**
  * Whether bytes that are no UTF-8 are Chinese (GB18030) rather than Western European (Windows-1252).
- * Chinese characters are pairs of high bytes; in European words a high byte mostly stands alone among ASCII letters.
+ * Chinese characters are pairs of high bytes, often several in a row; in European words a high byte mostly stands alone among ASCII letters.
  */
 export function looksChinese(b: Uint8Array): boolean {
   const letter = (c: number | undefined) => c !== undefined && ((c >= 65 && c <= 90) || (c >= 97 && c <= 122));
@@ -185,17 +185,23 @@ export function looksChinese(b: Uint8Array): boolean {
     if (b[i] < 0x80) continue;
     let j = i;
     while (j < b.length && b[j] >= 0x80) j++;
-    for (let k = i; k < j; k += 2) {
-      if (k + 1 >= j) western++;
-      // Punctuation and the 3755 common characters
-      else if (b[k + 1] >= 0xa1 && ((b[k] >= 0xa1 && b[k] <= 0xa3) || (b[k] >= 0xb0 && b[k] <= 0xd7))) chinese++;
-      // Rare characters look like two accented letters: pää
-      else if (letter(b[i - 1]) || letter(b[j])) western++;
-      else chinese++;
-    }
+    const [x, y] = [b[i], b[i + 1]];
+    const before = letter(b[i - 1]);
+    const after = letter(b[j]);
+    // Three and more in a row do not occur in European words
+    if (j - i > 2) chinese += (j - i) >> 1;
+    // One alone: é. Before a sign such as _ it may also be the first half of a rare Chinese character
+    else if (j - i === 1) western += b[j] >= 0x40 && b[j] <= 0x7e && !after ? 0 : 1;
+    // Two accented letters inside a word, a doubled one at its end, or "¡Él": HÄÄT, SÄÄ
+    else if ((before && after) || ((before || after) && x === y) || (x === 0xa1 && after && [0xc1, 0xc9, 0xcd, 0xd3, 0xda].includes(y))) western++;
+    // Punctuation, Greek and the 3755 common characters
+    else if (y >= 0xa1 && ((x >= 0xa1 && x <= 0xa9) || (x >= 0xb0 && x <= 0xd7))) chinese++;
+    // Rare characters next to a letter look like two accented letters: pää
+    else if (before || after) western++;
+    else chinese++;
     i = j;
   }
-  return chinese > western && !new TextDecoder('gb18030').decode(b.subarray(0, n)).slice(0, -2).includes('\ufffd');
+  return chinese > 0 && chinese >= western && !new TextDecoder('gb18030').decode(b.subarray(0, n)).slice(0, -2).includes('\ufffd');
 }
 
 /** The bytes of a text file. Excel writes "Unicode text" as UTF-16, and CSV in the code page of the country. */
