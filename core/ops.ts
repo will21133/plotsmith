@@ -87,6 +87,7 @@ export function figureSpec(p: Project, ref: string) {
     frame: f.frame,
     ticks: f.ticks,
     mirror_ticks: f.mirrorTicks,
+    compare: f.compare && { test: f.compare.test, show: f.compare.show, pairs: f.compare.which },
     x_axis: axis(f.x),
     y_axis: axis(f.y),
     series: f.series.map((s) => {
@@ -108,6 +109,8 @@ export function figureSpec(p: Project, ref: string) {
         line_style: s.lineStyle,
         filled: s.filled,
         bins: s.bins,
+        ...(s.kind === 'means' ? { error_bars: s.error } : {}),
+        ...(s.kind === 'means' || s.kind === 'box' ? { show_points: s.points } : {}),
         fit: s.fit && {
           model: s.fit.model,
           degree: s.fit.degree,
@@ -150,6 +153,8 @@ export interface SeriesSpec {
   line_style?: Series['lineStyle'];
   filled?: boolean;
   bins?: number | null;
+  error_bars?: Series['error'];
+  show_points?: boolean;
   fit?: { model: FitModel; degree?: number; show_equation?: boolean; color?: string | null; line_style?: 'solid' | 'dash' | 'dot'; x_min?: number | null; x_max?: number | null; weighted?: boolean; absolute_sigma?: boolean; show_errors?: boolean; label?: string } | null;
 }
 
@@ -175,6 +180,8 @@ export function makeSeries(sheet: Sheet, spec: SeriesSpec): Series {
     lineStyle: spec.line_style ?? 'solid',
     filled: spec.filled ?? true,
     bins: spec.bins ?? null,
+    error: spec.error_bars ?? 'sd',
+    points: spec.show_points ?? spec.kind === 'means',
     fit: spec.fit ? fitFromSpec(spec.fit) : null,
   });
 }
@@ -194,7 +201,15 @@ export function quickFigure(p: Project, sheet: Sheet, kind: SeriesKind, columnId
   };
   let x: string | null = null;
   let rest = cols;
-  if (kind === 'histogram' || kind === 'box') {
+  if (kind === 'means' || kind === 'box') {
+    rest = cols.filter((c) => !isTextColumn(c) && !isErr(c.name));
+    // One column that names the group of every row: groups come from it
+    const cat = cols.find((c) => isTextColumn(c) && new Set(c.values.filter((v) => v !== null)).size < c.values.filter((v) => v !== null).length);
+    if (cat && rest.length) {
+      x = cat.id;
+      rest = rest.slice(0, 1);
+    }
+  } else if (kind === 'histogram') {
     rest = cols.filter((c) => !isTextColumn(c) && !isErr(c.name));
   } else if (kind === 'bar' && !columnIds.length && cols.some(isTextColumn)) {
     // Nothing selected: bars go over the first text column (the categories)
@@ -221,8 +236,8 @@ export function quickFigure(p: Project, sheet: Sheet, kind: SeriesKind, columnId
   for (let i = 0; i < rest.length; i++) {
     const c = rest[i];
     if (isTextColumn(c)) continue;
-    if (kind !== 'histogram' && kind !== 'box' && isErr(c.name) && (series.length || used.has(c.id))) continue;
-    const err = kind !== 'histogram' && kind !== 'box' ? errorFor(c, i) : null;
+    if (kind !== 'histogram' && kind !== 'box' && kind !== 'means' && isErr(c.name) && (series.length || used.has(c.id))) continue;
+    const err = kind !== 'histogram' && kind !== 'box' && kind !== 'means' ? errorFor(c, i) : null;
     if (err) used.add(err.id);
     const spec: SeriesSpec = { kind, x, y: c.id, y_error: err?.id ?? null };
     if (kind === 'scatter' || kind === 'linesymbol') spec.marker = markers[series.length % markers.length];
@@ -242,6 +257,7 @@ export function patchFigure(f: Figure, patch: Record<string, unknown>): Figure {
   for (const [k, v] of Object.entries(patch)) {
     if (v === undefined) continue;
     if ((k === 'x' || k === 'y') && v && typeof v === 'object') next[k] = axisSchema.parse({ ...f[k], ...(v as object) });
+    else if (k === 'compare' && v && typeof v === 'object') next[k] = { ...f.compare, ...v };
     else if (k === 'id' || k === 'series') continue;
     else next[k] = v;
   }

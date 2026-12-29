@@ -26,6 +26,7 @@ import {
 } from '../core/model.ts';
 import { parseTable, sheetFromColumns, sheetFromTable } from '../core/table.ts';
 import { workbook } from '../app/xlsx.ts';
+import { comparisonReport, TESTS } from '../core/compare.ts';
 import { DEFAULT_STYLE_ASPECTS, describeSheet, figureSpec, fitFromSpec, makeSeries, patchFigure, patchSeries, projectOutline, quickFigure, removeSheet, STYLE_ASPECTS, uniqueName, withStyle, type SeriesSpec, type StyleAspect } from '../core/ops.ts';
 import { fitModel, MODEL_INFO } from '../core/fit.ts';
 import { exampleProject } from '../core/examples.ts';
@@ -98,8 +99,8 @@ export function createMcpServer(store: Store): McpServer {
     })
     .describe('Curve fit drawn over the series');
   const seriesSpec = z.object({
-    kind: z.enum(SERIES_KINDS).describe('scatter, line, linesymbol (line with markers), bar, histogram (of y values) or box (box plot of y values)'),
-    x: z.string().nullable().optional().describe('X column name. Text columns give category axes (bars). Omit for row numbers, histograms and box plots.'),
+    kind: z.enum(SERIES_KINDS).describe('scatter, line, linesymbol (line with markers), bar, histogram (of y values), box (box plot of y values) or means (bar of the mean of repeated values, with error bar; use this for replicates instead of calculating means yourself)'),
+    x: z.string().nullable().optional().describe('X column name. Text columns give category axes (bars). Omit for row numbers and histograms. For means and box: a text column that names the group of every row, or omit it when every column is a group of its own.'),
     y: z.string().describe('Y column name'),
     y_error: z.string().nullable().optional().describe('Column with ± error (SD, SEM …) drawn as error bars'),
     x_error: z.string().nullable().optional().describe('Column with horizontal ± error'),
@@ -111,6 +112,8 @@ export function createMcpServer(store: Store): McpServer {
     line_style: z.enum(['solid', 'dash', 'dot']).optional(),
     filled: z.boolean().optional().describe('Filled (true) or hollow (false) markers'),
     bins: z.number().int().min(1).max(500).nullable().optional().describe('Histogram bin count; omit for automatic'),
+    error_bars: z.enum(['sd', 'sem', 'ci95']).optional().describe('For means: what the error bar shows (default sd). Say which one in the caption.'),
+    show_points: z.boolean().optional().describe('For means and box: draw every value as a point (default true for means)'),
     fit: fitSpec.nullable().optional(),
   });
   const axisSpec = z
@@ -144,6 +147,15 @@ export function createMcpServer(store: Store): McpServer {
     frame: z.enum(['box', 'open']).optional().describe('open = left and bottom axes only; box = closed frame'),
     ticks: z.enum(['out', 'in']).optional(),
     mirror_ticks: z.boolean().optional().describe('Ticks also on top and right (with frame "box")'),
+    compare: z
+      .object({
+        test: z.enum(TESTS).optional().describe('welch = t test without assuming equal variances (default); paired = paired t test, pairs in the same row; mannwhitney = rank test; tukey = one-way analysis of variance with Tukey-Kramer comparisons. welch, paired and mannwhitney are adjusted by Holm when there are several pairs.'),
+        show: z.enum(['stars', 'p']).optional(),
+        pairs: z.enum(['significant', 'all', 'first']).optional().describe('Which brackets to draw; first = every group against the first one'),
+      })
+      .nullable()
+      .optional()
+      .describe('Significance test between the groups of a means or box plot, drawn as brackets. Choose the test for the design of the experiment before looking at p values, and tell the user which one you used; do not try several until one is significant. null removes it.'),
     x_axis: axisSpec,
     y_axis: axisSpec,
   };
@@ -161,6 +173,7 @@ export function createMcpServer(store: Store): McpServer {
     if (s.frame !== undefined) patch.frame = s.frame;
     if (s.ticks !== undefined) patch.ticks = s.ticks;
     if (s.mirror_ticks !== undefined) patch.mirrorTicks = s.mirror_ticks;
+    if (s.compare !== undefined) patch.compare = s.compare && { ...(s.compare.test ? { test: s.compare.test } : {}), ...(s.compare.show ? { show: s.compare.show } : {}), ...(s.compare.pairs ? { which: s.compare.pairs } : {}) };
     for (const [k, a] of [['x', s.x_axis], ['y', s.y_axis]] as const) {
       if (!a) continue;
       const ax: Record<string, unknown> = {};
@@ -185,6 +198,8 @@ export function createMcpServer(store: Store): McpServer {
     if (s.line_style !== undefined) out.lineStyle = s.line_style;
     if (s.filled !== undefined) out.filled = s.filled;
     if (s.bins !== undefined) out.bins = s.bins;
+    if (s.error_bars !== undefined) out.error = s.error_bars;
+    if (s.show_points !== undefined) out.points = s.show_points;
     if (s.kind !== undefined) out.kind = s.kind;
     if (s.fit !== undefined) out.fit = s.fit ? fitFromSpec(s.fit) : null;
     return out;
@@ -209,6 +224,8 @@ export function createMcpServer(store: Store): McpServer {
       figure: { id: f.id, name: f.name, size_mm: [f.width, f.height], series: f.series.map((s) => ({ id: s.id, kind: s.kind, label: s.label || colName(s) })) },
       ...(requestedName && requestedName !== f.name ? { note: `A figure named "${requestedName}" already exists, so this one is "${f.name}".` } : {}),
       fits: scene.fits.map((x) => fitSummary(x.result, x.label)),
+      ...(scene.groups.length ? { groups: scene.groups } : {}),
+      ...(scene.comparison ? { comparison: comparisonReport(scene.comparison, scene.groups.map((g) => g.name)) } : {}),
       warnings: scene.warnings.map((w) => w.en),
       next: 'Call render_figure to look at it, or export_figure to save it.',
     };

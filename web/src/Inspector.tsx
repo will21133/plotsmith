@@ -10,7 +10,9 @@ import {
   SIZE_PRESETS,
   applyPreset,
   isTextColumn,
+  compareSchema,
   type Axis,
+  type CompareSpec,
   type Figure,
   type FitModel,
   type Project,
@@ -18,7 +20,8 @@ import {
 } from '../../core/model.ts';
 import { makeSeries } from '../../core/ops.ts';
 import { MODEL_INFO, fmtNum, type FitResult } from '../../core/fit.ts';
-import { paletteColors } from '../../core/render.ts';
+import { isGrouped, paletteColors } from '../../core/render.ts';
+import { comparisonSentence, pText, TEST_NAMES, TESTS } from '../../core/compare.ts';
 import type { Scene } from '../../core/scene.ts';
 import { columnHeader } from '../../core/table.ts';
 import { t, useLang, type Key } from './i18n.ts';
@@ -117,7 +120,13 @@ export function Inspector({ project, figure, scene, update }: { project: Project
             index={i}
             count={figure.series.length}
             autoColor={colors[i]}
-            onChange={(ns) => update((f) => ({ ...f, series: f.series.map((x) => (x.id === s.id ? ns : x)) }), `ser.${s.id}`)}
+            onChange={(ns) =>
+              update((f) => {
+                // Bars of one figure must not mean different things: error bars and points are set for all groups together
+                const all = isGrouped(ns.kind) && ns.kind === s.kind && (ns.error !== s.error || ns.points !== s.points);
+                return { ...f, series: f.series.map((x) => (x.id === s.id ? ns : all && x.kind === s.kind ? { ...x, error: ns.error, points: ns.points } : x)) };
+              }, `ser.${s.id}`)
+            }
             onMove={(d) =>
               update((f) => {
                 // Pin automatic colours first, so each series keeps its colour when reordered
@@ -134,6 +143,8 @@ export function Inspector({ project, figure, scene, update }: { project: Project
         {figure.series.length === 0 && <p className="muted small">{t('emptyFigure')}</p>}
       </Section>
 
+      {figure.series.some((s) => isGrouped(s.kind)) && <CompareSection figure={figure} scene={scene} onChange={(c) => update((f) => ({ ...f, compare: c }))} />}
+
       {scene && scene.fits.length > 0 && (
         <Section title={t('fitResults')} id="sec-fits">
           {scene.fits.map((f) => (
@@ -142,6 +153,69 @@ export function Inspector({ project, figure, scene, update }: { project: Project
         </Section>
       )}
     </div>
+  );
+}
+
+function CompareSection({ figure, scene, onChange }: { figure: Figure; scene: Scene | null; onChange: (c: CompareSpec | null) => void }) {
+  const lang = useLang();
+  const c = figure.compare;
+  const r = scene?.comparison;
+  const first = figure.series.find((s) => isGrouped(s.kind))!;
+  const names = scene?.groups.map((g) => g.name) ?? [];
+  const caption = c && r && r.pairs.length ? comparisonSentence(r, scene!.groups, { lang, bars: first.kind === 'box' ? 'box' : first.error, points: first.points, show: c.show, which: c.which }) : '';
+  return (
+    <Section title={t('compareGroups')} id="sec-compare">
+      <Row label={t('test')}>
+        <Select value={c?.test ?? ''} options={[{ value: '', label: t('noTest') }, ...TESTS.map((k) => ({ value: k, label: TEST_NAMES[k][lang] }))]} onChange={(v) => onChange(v ? compareSchema.parse({ ...(c ?? {}), test: v }) : null)} />
+      </Row>
+      {!c && <p className="muted small">{t('testHint')}</p>}
+      {c && (
+        <>
+          <Row label={t('brackets')}>
+            <Select value={c.which} options={(['significant', 'all', 'first'] as const).map((k) => ({ value: k, label: t(`which.${k}`) }))} onChange={(v) => onChange({ ...c, which: v })} />
+          </Row>
+          <Row label={t('label')}>
+            <Segmented value={c.show} options={[{ value: 'stars', label: t('asStars') }, { value: 'p', label: t('asP') }]} onChange={(v) => onChange({ ...c, show: v })} />
+          </Row>
+          {r?.problems.map((x) => (
+            <p key={x.en} className="muted small">
+              {x[lang]}
+            </p>
+          ))}
+          {!!r?.pairs.length && (
+            <div className="fit">
+              {r.anova && <div className="fit-formula">{`F(${r.anova.df1}, ${r.anova.df2}) = ${r.anova.F.toPrecision(4)}, ${pText(r.anova.p)}`}</div>}
+              <table className="fit-table">
+                <thead>
+                  <tr>
+                    <th>{t('pair')}</th>
+                    <th>{t('difference')}</th>
+                    <th>p</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {r.pairs.map((q) => (
+                    <tr key={`${q.a}-${q.b}`}>
+                      <td>{`${names[q.b]} − ${names[q.a]}`}</td>
+                      <td>{fmtNum(q.difference, 3)}</td>
+                      <td>{q.p < 0.0001 ? '< 0.0001' : q.p.toPrecision(2)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <div className="fit-head">
+                <span className="card-title">{t('captionText')}</span>
+                <span className="spacer" />
+                <button type="button" className="icon-btn" title={t('copy')} aria-label={t('copy')} onClick={() => navigator.clipboard?.writeText(caption).then(() => toast(t('copied')), () => {})}>
+                  <Copy size={13} />
+                </button>
+              </div>
+              <p className="small">{caption}</p>
+            </div>
+          )}
+        </>
+      )}
+    </Section>
   );
 }
 
@@ -201,10 +275,11 @@ function SeriesCard({
   const numeric = cols.filter((c) => !isTextColumn(c));
   const colOpts = (list: typeof cols) => list.map((c) => ({ value: c.id, label: columnHeader(c) }));
   const yName = cols.find((c) => c.id === s.y)?.name ?? '';
-  const hasX = s.kind !== 'histogram' && s.kind !== 'box';
+  const grouped = isGrouped(s.kind);
+  const hasX = s.kind !== 'histogram' && !grouped;
   const hasMarker = s.kind === 'scatter' || s.kind === 'linesymbol';
   const hasLine = s.kind === 'line' || s.kind === 'linesymbol';
-  const canFit = s.kind !== 'histogram' && s.kind !== 'box';
+  const canFit = s.kind !== 'histogram' && !grouped;
   return (
     <div className="card" id={`card-${s.id}`}>
       <div className="card-head">
@@ -251,6 +326,11 @@ function SeriesCard({
           <Select value={s.x ?? ''} options={[{ value: '', label: t('rowNumber') }, ...colOpts(cols)]} onChange={(v) => set('x', v || null)} />
         </Row>
       )}
+      {grouped && cols.some(isTextColumn) && (
+        <Row label={t('groupColumn')}>
+          <Select value={s.x && isTextColumn(cols.find((c) => c.id === s.x) ?? cols[0]) ? s.x : ''} options={[{ value: '', label: t('everyColumn') }, ...colOpts(cols.filter(isTextColumn))]} onChange={(v) => set('x', v || null)} />
+        </Row>
+      )}
       <Row label={t('yColumn')}>
         <Select value={s.y} options={colOpts(numeric.length ? numeric : cols)} onChange={(v) => set('y', v)} />
       </Row>
@@ -281,6 +361,16 @@ function SeriesCard({
       {hasMarker && (
         <div className="checks indent">
           <Check label={t('filled')} checked={s.filled} onChange={(v) => set('filled', v)} />
+        </div>
+      )}
+      {s.kind === 'means' && (
+        <Row label={t('errorBars')}>
+          <Segmented value={s.error} options={[{ value: 'sd', label: 'SD' }, { value: 'sem', label: 'SEM' }, { value: 'ci95', label: '95% CI' }]} onChange={(v) => set('error', v)} />
+        </Row>
+      )}
+      {grouped && (
+        <div className="checks indent">
+          <Check label={t('showPoints')} checked={s.points} onChange={(v) => set('points', v)} />
         </div>
       )}
       <Row label={t('lineRow')}>

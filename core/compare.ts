@@ -160,7 +160,7 @@ export function holm(p: number[]): number[] {
   return out;
 }
 
-export function compareGroups(groups: Group[], test: TestName): Comparison {
+export function compareGroups(groups: Group[], test: TestName, onlyFirst = false): Comparison {
   const problems: Comparison['problems'] = [];
   const out: Comparison = { test, pairs: [], holm: false, problems };
   const few = groups.filter((g) => g.values.length < 2);
@@ -172,7 +172,7 @@ export function compareGroups(groups: Group[], test: TestName): Comparison {
     problems.push({ en: 'All values within each group are the same, so there is no scatter to compare with.', zh: '每组内的数值都相同，没有波动可以比较。' });
     return out;
   }
-  const list: [number, number][] = groups.flatMap((_, a) => groups.slice(a + 1).map((_, k): [number, number] => [a, a + 1 + k]));
+  const list = groups.flatMap((_, a) => groups.slice(a + 1).map((_, k): [number, number] => [a, a + 1 + k])).filter(([a]) => !onlyFirst || a === 0);
   if (test === 'tukey') {
     const v = groups.map((g) => g.values);
     const { mse, ...rest } = anova(v);
@@ -215,3 +215,29 @@ export function compareGroups(groups: Group[], test: TestName): Comparison {
 }
 export const stars = (p: number) => (p < 0.0001 ? '****' : p < 0.001 ? '***' : p < 0.01 ? '**' : p < 0.05 ? '*' : 'ns');
 export const pText = (p: number) => (p < 0.001 ? 'p < 0.001' : `p = ${p < 0.01 ? p.toFixed(3) : p.toFixed(p > 0.99 ? 2 : p < 0.1 ? 3 : 2)}`);
+
+export const TEST_NAMES: Record<TestName, { en: string; zh: string }> = {
+  welch: { en: 'Welch’s t test', zh: 'Welch t 检验' },
+  paired: { en: 'Paired t test', zh: '配对 t 检验' },
+  mannwhitney: { en: 'Mann–Whitney U test', zh: 'Mann–Whitney U 检验' },
+  tukey: { en: 'One-way ANOVA with Tukey’s test', zh: '单因素方差分析 + Tukey 检验' },
+};
+/** A sentence for the caption or the methods section. Only what the figure really shows. */
+export function comparisonSentence(c: Comparison, groups: { n: number }[], o: { lang: 'en' | 'zh'; bars: ErrorKind | 'box'; points: boolean; show: 'stars' | 'p'; which: string }): string {
+  const zh = o.lang === 'zh';
+  const ns = [...new Set(groups.map((g) => g.n))];
+  const n = ns.length === 1 ? (zh ? `每组 n = ${ns[0]}` : `n = ${ns[0]} per group`) : `n = ${groups.map((g) => g.n).join(', ')}`;
+  const what = { sd: zh ? '均值 ± 标准差' : 'Mean ± SD', sem: zh ? '均值 ± 标准误' : 'Mean ± SEM', ci95: zh ? '均值和 95% 置信区间' : 'Mean with 95% confidence interval', box: zh ? '箱线图：中位数和四分位数' : 'Median and quartiles' }[o.bars];
+  const f = c.anova ? `F(${c.anova.df1}, ${c.anova.df2}) = ${c.anova.F.toPrecision(3)}, ${pText(c.anova.p)}` : '';
+  const test = c.test === 'tukey'
+    ? zh ? `单因素方差分析（${f}），两两比较用 Tukey 检验` : `One-way ANOVA (${f}) with Tukey’s multiple comparisons`
+    : `${TEST_NAMES[c.test][o.lang]}${c.holm ? (zh ? '，p 值经 Holm 法校正' : ', p values adjusted by Holm’s method') : zh ? '，双侧' : ', two-sided'}`;
+  const used: string[] = o.show === 'stars' ? [...new Set(c.pairs.map((q) => stars(q.p)))] : [];
+  const key = [['*', '0.05'], ['**', '0.01'], ['***', '0.001'], ['****', '0.0001']].filter(([k]) => used.includes(k)).map(([k, v]) => `${k} p < ${v}`);
+  if (used.includes('ns') && o.which !== 'significant') key.push(zh ? 'ns 不显著' : 'ns not significant');
+  return zh ? `${what}，${n}${o.points ? '，点为各次测量值' : ''}。${test}。${key.length ? `${key.join('，')}。` : ''}` : `${what}, ${n}${o.points ? '; points are single values' : ''}. ${test}. ${key.length ? `${key.join(', ')}.` : ''}`.trim();
+}
+export function comparisonReport(c: Comparison, names: string[]) {
+  const r = (v: number) => Number(v.toPrecision(5));
+  return { test: TEST_NAMES[c.test].en, ...(c.anova ? { anova: { F: r(c.anova.F), df: [c.anova.df1, c.anova.df2], p: r(c.anova.p) } } : {}), adjusted: c.test === 'tukey' ? 'Tukey-Kramer' : c.holm ? 'Holm' : 'not needed', pairs: c.pairs.map((q) => ({ groups: [names[q.a], names[q.b]], difference: r(q.difference), [c.test === 'mannwhitney' ? 'U' : c.test === 'tukey' ? 'q' : 't']: r(q.statistic), ...(q.df !== null ? { df: r(q.df) } : {}), p: r(q.p), stars: stars(q.p) })), ...(c.problems.length ? { notes: c.problems.map((x) => x.en) } : {}) };
+}

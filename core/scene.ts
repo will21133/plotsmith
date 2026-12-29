@@ -67,6 +67,9 @@ export interface Scene {
   regions: Region[];
   /** Problems found while drawing (missing columns, bad fits, values ≤ 0 on a log axis …) */
   warnings: { en: string; zh: string }[];
+  /** Groups of a mean or box plot, and the test between them */
+  groups: { name: string; n: number; mean: number; sd: number | null; sem: number | null; median: number }[];
+  comparison: import('./compare.ts').Comparison | null;
   fits: { seriesId: string; label: string; result: import('./fit.ts').FitResult }[];
 }
 

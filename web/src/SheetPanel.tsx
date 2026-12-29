@@ -1,5 +1,5 @@
 // Right panel for a sheet: selected column properties, statistics and quick plots.
-import { BarChart3, BoxSelect, ChartLine, ChartScatter, ChartSpline, Trash2, Rows3 } from 'lucide-react';
+import { BarChart3, BoxSelect, ChartColumn, ChartLine, ChartScatter, ChartSpline, Trash2, Rows3 } from 'lucide-react';
 import { num, rowCount, type Project, type Sheet, type SeriesKind } from '../../core/model.ts';
 import { summarize } from '../../core/stats.ts';
 import { fmtNum } from '../../core/fit.ts';
@@ -12,6 +12,7 @@ const KINDS: { kind: SeriesKind; icon: React.ReactNode }[] = [
   { kind: 'line', icon: <ChartLine size={15} /> },
   { kind: 'linesymbol', icon: <ChartSpline size={15} /> },
   { kind: 'bar', icon: <BarChart3 size={15} /> },
+  { kind: 'means', icon: <ChartColumn size={15} /> },
   { kind: 'histogram', icon: <Rows3 size={15} /> },
   { kind: 'box', icon: <BoxSelect size={15} /> },
 ];
@@ -92,7 +93,7 @@ export function SheetPanel({
                     <td>{Math.max(0, rowCount(sheet) - st.n)}</td>
                   </tr>
                   <tr>
-                    <td>{t('mean')}</td>
+                    <td>{t('means')}</td>
                     <td>{f(st.mean)}</td>
                     <td>{t('sd')}</td>
                     <td>{f(st.sd)}</td>

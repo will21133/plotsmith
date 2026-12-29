@@ -154,7 +154,7 @@ test('mistakes return clear errors, not crashes', async () => {
   assert.ok(r.isError);
   r = await call('import_data', { project_id: id, path: '/etc/passwd' });
   assert.ok(r.isError);
-  assert.match(r.text, /Only \.csv/);
+  assert.match(r.text, /Only \.xlsx, \.csv/);
   await call('add_sheet', { project_id: id, name: 'S', columns: [{ name: 'x', values: [1, 2] }] });
   r = await call('create_figure', { project_id: id, sheet: 'S', series: [{ kind: 'scatter', x: 'x', y: 'missing' }] });
   assert.ok(r.isError);

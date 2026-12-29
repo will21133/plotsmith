@@ -2,7 +2,8 @@
 import { isTextColumn, num, type Column, type Figure, type Project, type Series, type Sheet, type Palette } from './model.ts';
 import { categoryScale, makeScale, type AxisScale } from './scale.ts';
 import { layoutText, textWidth, type FontFamily } from './text.ts';
-import { boxStats, histogram, type BoxStats } from './stats.ts';
+import { boxStats, histogram, quantile, type BoxStats } from './stats.ts';
+import { compareGroups, mean, pText, spread, stars, type Comparison } from './compare.ts';
 import { evalModel, fitModel, MODEL_INFO as MODEL_NAMES, type FitResult } from './fit.ts';
 import { MM, type PathCmd, type Prim, type Region, type Scene } from './scene.ts';
 import { columnHeader } from './table.ts';
@@ -66,6 +67,7 @@ interface Resolved {
   cats: (string | null)[];
   hist?: { edges: number[]; counts: number[] };
   box?: BoxStats | null;
+  mean?: { m: number; e: number | null } | null;
   fit?: FitResult;
   fitRange?: [number, number];
   fitError?: { en: string; zh: string };
@@ -82,9 +84,12 @@ const CJK = /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]/;
 
 const DASH: Record<Series['lineStyle'], number[] | undefined> = { solid: undefined, dash: [4, 2], dot: [1, 1.6] };
 
+/** Drawn once per group, not once per row */
+export const isGrouped = (k: Series['kind']) => k === 'box' || k === 'means';
+
 function resolveSeries(p: Project, f: Figure, warn: (en: string, zh: string) => void): Resolved[] {
   const colors = paletteColors(f.palette, Math.max(1, f.series.length));
-  return f.series.map((s, i) => {
+  return f.series.flatMap((s, i) => {
     const sheet = p.sheets.find((x) => x.id === s.sheetId) ?? null;
     const col = (id: string | null) => (id && sheet ? (sheet.columns.find((c) => c.id === id) ?? null) : null);
     const xCol = col(s.x);
@@ -114,8 +119,18 @@ function resolveSeries(p: Project, f: Figure, warn: (en: string, zh: string) => 
       r.cats.push(cat);
     }
     if (s.kind === 'histogram') r.hist = histogram(r.pts.map((q) => q.y), s.bins);
-    if (s.kind === 'box') r.box = boxStats(r.pts.map((q) => q.y));
-    return r;
+    if (!isGrouped(s.kind)) return r;
+    const finish = (g: Resolved) => {
+      const v = g.pts.map((q) => q.y);
+      if (s.kind === 'box') g.box = boxStats(v);
+      else g.mean = v.length ? { m: mean(v), e: spread(v, s.error) } : null;
+      return g;
+    };
+    if (!textX) return finish(r);
+    // One column of values and one that names the group: every group gets its own bar or box
+    const names = [...new Set(r.cats)];
+    const own = s.color || f.series.length > 1 ? null : paletteColors(f.palette, names.length);
+    return names.map((n, k) => finish({ ...r, label: literal(n!), color: own ? own[k] : r.color, pts: r.pts.filter((_, j) => r.cats[j] === n), cats: [] }));
   });
 }
 
@@ -144,7 +159,7 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
 
   // ---- Categorical or numeric x ----
   const categorical = series.some(
-    (r) => r.s.kind === 'box' || (r.s.kind === 'bar' && (!r.xCol || isTextColumn(r.xCol))) || (r.xCol && isTextColumn(r.xCol)),
+    (r) => isGrouped(r.s.kind) || (r.s.kind === 'bar' && (!r.xCol || isTextColumn(r.xCol))) || (r.xCol && isTextColumn(r.xCol)),
   );
   const categories: string[] = [];
   if (categorical) {
@@ -152,13 +167,13 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
       if (!categories.includes(c)) categories.push(c);
     };
     for (const r of series) {
-      if (r.s.kind === 'box') add(r.label);
+      if (isGrouped(r.s.kind)) add(r.label);
       else if (!r.xCol) r.pts.forEach((q) => add(String(q.row + 1)));
       else if (isTextColumn(r.xCol)) r.cats.forEach((c) => c !== null && add(c));
       else r.pts.forEach((q) => add(String(q.x)));
     }
     for (const r of series) {
-      if (r.s.kind === 'box') continue;
+      if (isGrouped(r.s.kind)) continue;
       r.pts.forEach((q, k) => {
         const key = !r.xCol ? String(q.row + 1) : isTextColumn(r.xCol) ? r.cats[k]! : String(q.x);
         q.x = categories.indexOf(key) + 1;
@@ -169,7 +184,7 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
   // ---- Fits ----
   const fits: Scene['fits'] = [];
   for (const r of series) {
-    if (!r.s.fit || r.s.kind === 'histogram' || r.s.kind === 'box') continue;
+    if (!r.s.fit || r.s.kind === 'histogram' || isGrouped(r.s.kind)) continue;
     try {
       const fs0 = r.s.fit;
       const sel = r.pts.filter((q) => (fs0.xmin === null || q.x >= fs0.xmin) && (fs0.xmax === null || q.x <= fs0.xmax));
@@ -234,6 +249,12 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
       padBarsX = true;
       continue;
     }
+    if (k === 'means') {
+      includeZero = true;
+      if (r.mean) [r.mean.m, r.mean.m - (r.mean.e ?? 0), r.mean.m + (r.mean.e ?? 0)].forEach(ey);
+      if (r.s.points) r.pts.forEach((q) => ey(q.y));
+      continue;
+    }
     if (k === 'box') {
       if (r.box) [r.box.lo, r.box.hi, ...r.box.outliers].forEach(ey);
       padBoxY = true;
@@ -278,6 +299,40 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
       if (Number.isFinite(y) && y >= ymin - span * 0.25 && y <= ymax + span * 0.25) ey(y);
     }
   }
+  // ---- Test between groups ----
+  const grouped = series.filter((r) => isGrouped(r.s.kind) && r.pts.length);
+  const comparison: Comparison | null = f.compare
+    ? compareGroups(grouped.map((r) => ({ name: r.label.replace(/\\/g, ''), values: r.pts.map((q) => q.y), rows: r.pts.map((q) => q.row), sheet: r.s.sheetId })), f.compare.test, f.compare.which === 'first')
+    : null;
+  for (const w of comparison?.problems ?? []) warn(w.en, w.zh);
+  const bracketH = fs * 1.45;
+  const shown = (comparison?.pairs ?? []).filter((q) => f.compare!.which === 'all' || f.compare!.which === 'first' || q.p < 0.05).map((q) => ({ ...q, i: categories.indexOf(grouped[q.a].label), j: categories.indexOf(grouped[q.b].label) }));
+  shown.sort((p1, p2) => Math.abs(p1.j - p1.i) - Math.abs(p2.j - p2.i) || p1.i - p2.i);
+  /** Heights of the brackets above their groups, the lowest first; tops are pixels from the upper edge of the plot */
+  const place = (tops: number[]) => {
+    const t = [...tops];
+    return shown.map((b) => {
+      const [i, j] = [Math.min(b.i, b.j), Math.max(b.i, b.j)];
+      const y = Math.min(...t.slice(i, j + 1)) - fs * 0.55;
+      t.fill(y - bracketH + fs * 0.55, i, j + 1);
+      return y;
+    });
+  };
+  const peak = categories.map((c) => Math.max(-Infinity, ...grouped.filter((r) => r.label === c).flatMap((r) => [...(r.s.points || r.box ? r.pts.map((q) => q.y) : []), ...(r.mean ? [r.mean.m, r.mean.m + (r.mean.e ?? 0)] : [])])));
+  if (shown.length && Number.isFinite(ymin)) {
+    // As much room above the data as the brackets need
+    const from = yLog ? Math.log10(ymin) : includeZero ? Math.min(0, ymin) : ymin;
+    const to = yLog ? Math.log10(ymax) : Math.max(ymax, from);
+    const plot = H * 0.78;
+    let share = 0;
+    for (; share < 0.6; share += 0.02) {
+      const tops = peak.map((v) => plot * (1 - ((yLog ? (v > 0 ? Math.log10(v) : from) : Math.max(v, from)) - from) / ((to - from) / (1 - share) || 1)));
+      if (Math.min(...place(tops)) - fs >= 0) break;
+    }
+    const top = from + (to - from) / (1 - share);
+    ymax = yLog ? 10 ** top : top;
+    yInt = false;
+  }
   const empty = !Number.isFinite(ymin);
   if (!Number.isFinite(xmin)) {
     xmin = xLog ? 1 : 0;
@@ -289,7 +344,7 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
   }
 
   // ---- Labels ----
-  const first = series.find((r) => r.s.kind !== 'box');
+  const first = series.find((r) => !isGrouped(r.s.kind) || (r.xCol && isTextColumn(r.xCol)));
   const autoX = literal(categorical ? (first?.xCol && isTextColumn(first.xCol) ? first.xCol.name : '') : first?.s.kind === 'histogram' ? (first.yCol ? columnHeader(first.yCol) : '') : first?.xCol ? columnHeader(first.xCol) : '');
   const units = new Set(series.map((r) => r.yCol?.unit ?? ''));
   const sharedUnit = units.size === 1 ? [...units][0] : '';
@@ -441,6 +496,18 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
         }
         break;
       }
+      case 'means': {
+        const g = r.mean;
+        if (!g || !okY(g.m)) break;
+        const half = (0.6 * pw) / Math.max(1, categories.length) / 2;
+        const cx = X(categories.indexOf(r.label) + 1);
+        const yv = Y(g.m);
+        items.push(rect(cx - half, Math.min(yv, baseY), 2 * half, Math.abs(baseY - yv), c, INK, Math.min(lw, 0.6), s.points ? 0.55 : 1));
+        if (g.e !== null) items.push(...errorBar(cx, g.m, g.e, Y, okY, half * 0.4, INK, Math.max(0.5, lw * 0.75), 'v'));
+        if (s.points) items.push(...dots(r, cx, half, Y, okY));
+        regions.push({ kind: 'series', id: s.id, x: cx - half, y: Math.min(yv, baseY), w: 2 * half, h: Math.abs(baseY - yv) });
+        break;
+      }
       case 'box': {
         const b = r.box;
         if (!b) break;
@@ -454,7 +521,8 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
         items.push(line([[cx - half, Y(b.median)], [cx + half, Y(b.median)]], c, lw * 1.5, false));
         items.push(line([[cx, yq3], [cx, Y(b.hi)]], c, lw, false), line([[cx, yq1], [cx, Y(b.lo)]], c, lw, false));
         items.push(line([[cx - half / 2, Y(b.hi)], [cx + half / 2, Y(b.hi)]], c, lw, false), line([[cx - half / 2, Y(b.lo)], [cx + half / 2, Y(b.lo)]], c, lw, false));
-        for (const o of b.outliers) if (okY(o)) items.push({ t: 'circle', cx, cy: Y(o), r: s.markerSize / 2.5, stroke: c, fill: null, width: Math.max(0.4, lw * 0.75), clip: false });
+        if (s.points) items.push(...dots(r, cx, half, Y, okY));
+        else for (const o of b.outliers) if (okY(o)) items.push({ t: 'circle', cx, cy: Y(o), r: s.markerSize / 2.5, stroke: c, fill: null, width: Math.max(0.4, lw * 0.75), clip: false });
         regions.push({ kind: 'series', id: s.id, x: cx - half, y: Y(b.hi), w: 2 * half, h: Y(b.lo) - Y(b.hi) });
         break;
       }
@@ -515,6 +583,24 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
   }
 
   mark('series');
+  // ---- Brackets of the test ----
+  if (shown.length && f.compare) {
+    const ys2 = place(peak.map((v) => (Number.isFinite(v) && okY(v) ? Math.min(baseY, Y(v)) : baseY)));
+    let hidden = false;
+    for (const [k, b] of shown.entries()) {
+      const [i, j] = [Math.min(b.i, b.j), Math.max(b.i, b.j)];
+      const yb = ys2[k];
+      if (yb - bracketH * 0.7 < 0) hidden = true;
+      const inset = Math.min(fs * 0.25, (0.08 * pw) / categories.length);
+      const [xa, xb] = [X(i + 1) + inset, X(j + 1) - inset];
+      items.push(line([[xa, yb + fs * 0.25], [xa, yb], [xb, yb], [xb, yb + fs * 0.25]], INK, aw, false));
+      const star = f.compare.show === 'stars' && b.p < 0.05;
+      const label = f.compare.show === 'stars' ? stars(b.p) : pText(b.p);
+      items.push(text(label, (xa + xb) / 2, yb - fs * (star ? -0.02 : 0.25), star ? fs * 1.15 : fs * 0.85, fam, 'middle'));
+    }
+    if (hidden) warn('Not all brackets fit. Leave the upper end of the Y axis on automatic, or make the figure higher.', '括号放不下。请把 Y 轴上限改为自动，或把图加高。');
+  }
+  mark('test');
   // ---- Axes ----
   const tickSign = f.ticks === 'out' ? 1 : -1;
   const axis = (pts: [number, number][]) => items.push({ ...line(pts, INK, aw, false), cap: 'square' });
@@ -649,7 +735,10 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
 
   mark('legend');
   if (empty && series.length) warn('No numeric data to plot.', '没有可以作图的数值。');
-  return { width: W, height: H, clip: { x: px, y: py, w: pw, h: ph }, items, regions, warnings, fits };
+  return { width: W, height: H, clip: { x: px, y: py, w: pw, h: ph }, items, regions, warnings, fits, comparison, groups: grouped.map((r) => {
+    const v = r.pts.map((q) => q.y);
+    return { name: r.label.replace(/\\/g, ''), n: v.length, mean: mean(v), sd: spread(v, 'sd'), sem: spread(v, 'sem'), median: quantile([...v].sort((a, b) => a - b), 0.5) };
+  }) };
 
   function text(s: string, x: number, y: number, size: number, family: FontFamily, anchor: 'start' | 'middle' | 'end', rot = 0): Prim {
     const lay = layoutText(s, size, family);
@@ -716,7 +805,7 @@ function buildLegend(series: Resolved[], f: Figure, lang: 'en' | 'zh'): LegendEn
   const out: LegendEntry[] = [];
   for (const r of series) {
     const s = r.s;
-    if (s.kind === 'box') continue;
+    if (isGrouped(s.kind)) continue;
     out.push({
       label: r.label,
       color: r.color,
@@ -807,6 +896,11 @@ function rect(x: number, y: number, w: number, h: number, fill: string | null, s
     join: 'miter',
     clip,
   };
+}
+
+/** Every value beside its bar or box, spread sideways in a fixed pattern so that equal values stay visible */
+function dots(r: Resolved, cx: number, half: number, Y: (v: number) => number, ok: (v: number) => boolean): Prim[] {
+  return r.pts.flatMap((q, k): Prim[] => (ok(q.y) ? [{ t: 'circle', cx: cx + (r.pts.length > 1 ? ((((k + 1) * 0.618034) % 1) - 0.5) * half * 1.1 : 0), cy: Y(q.y), r: r.s.markerSize / 2.6, stroke: INK, fill: '#ffffff', width: 0.5, clip: false }] : []));
 }
 
 function errorBar(pos: number, v: number, e: number, map: (v: number) => number, ok: (v: number) => boolean, cap: number, color: string, width: number, dir: 'v' | 'h'): Prim[] {

@@ -44,3 +44,48 @@ test('several pairs are adjusted; hopeless data are refused with a reason', () =
   assert.match(compareGroups(other, 'paired').problems[0].en, /same row/);
   assert.deepEqual([0.2, 0.049, 0.009, 0.0009, 0.00001].map(stars), ['ns', '*', '**', '***', '****']);
 });
+
+import { emptyProject, figureSchema, parseProject } from '../core/model.ts';
+import { patchFigure, quickFigure } from '../core/ops.ts';
+import { renderFigure } from '../core/render.ts';
+import { sceneToSvg } from '../core/svg.ts';
+import { parseTable, sheetFromTable } from '../core/table.ts';
+import { comparisonSentence } from '../core/compare.ts';
+const drawn = (text: string, kind: 'means' | 'box', compare: object | null, more: object = {}) => {
+  const p = emptyProject('p');
+  p.sheets.push(sheetFromTable('s', parseTable(text)));
+  const f = patchFigure(quickFigure(p, p.sheets[0], kind, []), { compare, ...more });
+  p.figures.push(f);
+  parseProject(JSON.parse(JSON.stringify(p)));
+  const scene = renderFigure(p, f);
+  return { p, f, scene, svg: sceneToSvg(scene) };
+};
+const WIDE = 'A\tB\tC\n4.1\t5.2\t8.1\n3.8\t5.9\t7.4\n4.6\t5.1\t8.8\n4.0\t6.3\t7.9\n';
+test('figures: groups as columns and groups named in a column give the same test', () => {
+  const wide = drawn(WIDE, 'means', { test: 'tukey' });
+  const rows = WIDE.trim().split('\n').slice(1).map((l) => l.split('\t'));
+  const long = drawn(`group\ty\n${['A', 'B', 'C'].flatMap((g, i) => rows.map((r) => `${g}\t${r[i]}`)).join('\n')}`, 'means', { test: 'tukey' });
+  assert.deepEqual(long.scene.groups, wide.scene.groups);
+  assert.deepEqual(long.scene.comparison!.pairs, wide.scene.comparison!.pairs);
+  assert.equal(wide.scene.groups[0].n, 4);
+  assert.ok(wide.svg.includes('***'));
+});
+test('figures: brackets stay inside the picture, also on a log axis and with many groups', () => {
+  const many = Array.from({ length: 5 }, (_, r) => Array.from({ length: 7 }, (_, g) => (g + 1) * 3 + r * 0.2).join('\t')).join('\n');
+  for (const [text, more] of [[WIDE, {}], [WIDE, { y: { scale: 'log' } }], [`${'ABCDEFG'.split('').join('\t')}\n${many}`, { height: 110 }], ['A\tB\n-4\t-7\n-4.2\t-7.5\n-3.9\t-7.1', {}]] as [string, object][])
+    for (const kind of ['means', 'box'] as const) {
+      const { svg, scene } = drawn(text, kind, { test: 'welch', which: 'all' }, more);
+      assert.ok(!/NaN|Infinity|undefined/.test(svg), `${kind} ${text.slice(0, 9)}`);
+      for (const i of scene.items) if (i.t === 'text') assert.ok(i.y > 0, `text above the picture: ${kind} ${text.slice(0, 9)} ${i.y}`);
+    }
+});
+test('figures: no test asked for, none drawn; old projects open unchanged; the caption tells what is shown', () => {
+  const none = drawn(WIDE, 'means', null);
+  assert.equal(none.scene.comparison, null);
+  assert.equal(figureSchema.parse({ id: 'f', name: 'old' }).compare, null);
+  const { scene, f } = drawn(WIDE, 'means', { test: 'welch', which: 'first' });
+  assert.equal(scene.comparison!.pairs.length, 2);
+  const s = comparisonSentence(scene.comparison!, scene.groups, { lang: 'en', bars: f.series[0].error, points: true, show: 'stars', which: 'first' });
+  assert.match(s, /^Mean ± SD, n = 4 per group; points are single values\. Welch’s t test, p values adjusted by Holm’s method\./);
+  assert.equal(patchFigure(f, { compare: { show: 'p' } }).compare!.which, 'first');
+});

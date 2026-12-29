@@ -1,6 +1,7 @@
 // Project data model and validation. Everything the app, the MCP server and the
 // file format share lives here.
 import { z } from 'zod';
+import { TESTS } from './compare.ts';
 
 export const APP_VERSION = '0.1.4';
 export const FILE_EXT = '.plotsmith';
@@ -45,7 +46,7 @@ export const axisSchema = z.object({
   step: z.number().positive().finite().nullable().default(null),
 });
 
-export const SERIES_KINDS = ['scatter', 'line', 'linesymbol', 'bar', 'histogram', 'box'] as const;
+export const SERIES_KINDS = ['scatter', 'line', 'linesymbol', 'bar', 'histogram', 'box', 'means'] as const;
 export const MARKERS = ['circle', 'square', 'triangle', 'diamond', 'cross', 'plus', 'none'] as const;
 export const FIT_MODELS = ['linear', 'polynomial', 'exponential', 'exp_offset', 'power', 'logarithmic', 'gaussian'] as const;
 export const PALETTES = ['okabe-ito', 'tab10', 'viridis', 'grayscale'] as const;
@@ -87,7 +88,18 @@ export const seriesSchema = z.object({
   lineStyle: z.enum(['solid', 'dash', 'dot']).default('solid'),
   filled: z.boolean().default(true),
   bins: z.number().int().min(1).max(500).nullable().default(null),
+  /** Mean of repeated values: what the error bar shows */
+  error: z.enum(['sd', 'sem', 'ci95']).default('sd'),
+  /** Mean and box plot: every value as a point */
+  points: z.boolean().default(false),
   fit: fitSchema.nullable().default(null),
+});
+
+export const compareSchema = z.object({
+  test: z.enum(TESTS).default('welch'),
+  show: z.enum(['stars', 'p']).default('stars'),
+  /** first: every group against the first one */
+  which: z.enum(['significant', 'all', 'first']).default('significant'),
 });
 
 export const figureSchema = z.object({
@@ -107,6 +119,8 @@ export const figureSchema = z.object({
   mirrorTicks: z.boolean().default(false),
   x: axisSchema.default(() => axisSchema.parse({})),
   y: axisSchema.default(() => axisSchema.parse({})),
+  /** Test between the groups of a mean or box plot, drawn as brackets; calculated anew whenever the data change */
+  compare: compareSchema.nullable().default(null),
   series: z.array(seriesSchema).max(100).default([]),
 });
 
@@ -121,6 +135,7 @@ export const projectSchema = z.object({
 export type Cell = z.infer<typeof cellSchema>;
 export type Column = z.infer<typeof columnSchema>;
 export type Sheet = z.infer<typeof sheetSchema>;
+export type CompareSpec = z.infer<typeof compareSchema>;
 export type Axis = z.infer<typeof axisSchema>;
 export type Series = z.infer<typeof seriesSchema>;
 export type SeriesKind = Series['kind'];
