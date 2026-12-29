@@ -20,6 +20,8 @@
 
 分组数据可以直接做常用检验（Welch t 检验、配对 t 检验、Mann–Whitney、单因素方差分析加 Tukey），画出带星号或 p 值的连线，并写好图注里的那句话。结果与 SciPy 一致到七位数字。该用哪种检验，仍要你自己判断。
 
+<img src="images/means.png" width="420" alt="四组均值，带数据点、误差棒和星号连线">
+
 **做不了的**：双因素方差分析、重复测量、三维图、热图、等高线图。打不开 Origin 文件。需要这些的话，可以看看 [LabPlot](https://labplot.org)（免费，功能更多）、Origin 或 Prism。
 
 ## 拟合结果可信吗

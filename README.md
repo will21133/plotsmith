@@ -29,6 +29,8 @@ Scatter, line, grouped bar, histogram and box plots, and means of groups with er
 
 For groups it runs the usual tests (Welch's t test, paired t test, Mann-Whitney, one-way ANOVA with Tukey), draws the brackets with stars or p values, and writes the sentence for the caption. The results agree with SciPy to seven digits. Which test fits your study is still for you to decide.
 
+<img src="docs/images/means.png" width="420" alt="Means of four groups with single values, error bars and brackets with stars">
+
 **It does not do** two-way ANOVA, repeated measures, 3D, heat maps or contour plots. It cannot open Origin files. If you need those, look at [LabPlot](https://labplot.org) (free, more features), Origin or Prism.
 
 ## Can I trust the fits?
