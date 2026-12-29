@@ -2,7 +2,7 @@
 // file format share lives here.
 import { z } from 'zod';
 
-export const APP_VERSION = '0.1.4';
+export const APP_VERSION = '0.1.5';
 export const FILE_EXT = '.plotsmith';
 
 /** An error whose message is safe to show to the user. */

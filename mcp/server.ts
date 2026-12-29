@@ -25,6 +25,7 @@ import {
   type Project,
 } from '../core/model.ts';
 import { parseTable, sheetFromColumns, sheetFromTable } from '../core/table.ts';
+import { decodeText } from '../core/numbers.ts';
 import { DEFAULT_STYLE_ASPECTS, describeSheet, figureSpec, fitFromSpec, makeSeries, patchFigure, patchSeries, projectOutline, quickFigure, removeSheet, STYLE_ASPECTS, uniqueName, withStyle, type SeriesSpec, type StyleAspect } from '../core/ops.ts';
 import { fitModel, MODEL_INFO } from '../core/fit.ts';
 import { exampleProject } from '../core/examples.ts';
@@ -269,14 +270,14 @@ export function createMcpServer(store: Store): McpServer {
           throw new UserError(`File not found: ${p}`);
         }
         if (st.size > MAX_IMPORT) throw new UserError('The file is larger than 50 MB.');
-        src = readFileSync(p, 'utf8');
+        src = decodeText(readFileSync(p));
         name ??= basename(p, extname(p));
       }
       if (src === undefined) throw new UserError('Give either path or text.');
       const t = parseTable(src, { header: has_header });
       return edit(project_id, (p) => {
         const sheet = sheetFromTable(uniqueName(p.sheets.map((s) => s.name), (name || 'Data').slice(0, 200)), t);
-        return { project: { ...p, sheets: [...p.sheets, sheet] }, result: { ...describeSheet(sheet), detected: { delimiter: DELIMITER_NAMES[t.delimiter] ?? t.delimiter, header: t.hasHeader } } };
+        return { project: { ...p, sheets: [...p.sheets, sheet] }, result: { ...describeSheet(sheet), detected: { delimiter: DELIMITER_NAMES[t.delimiter] ?? t.delimiter, header: t.hasHeader, ...(t.notes.length ? { notes: t.notes.map((n) => n.en) } : {}) } } };
       });
     }),
   );

@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { isTextColumn, newId, rowCount, type Cell, type Sheet } from '../../core/model.ts';
-import { columnLetter, splitDelimited } from '../../core/table.ts';
+import { clipboardRows, columnLetter, pasteCells, setCells } from '../../core/table.ts';
 import { t } from './i18n.ts';
 import { createPortal } from 'react-dom';
 
@@ -16,35 +16,9 @@ interface Pos {
   c: number;
 }
 
-function parseCell(s: string): Cell {
-  let v = s.trim();
-  if (v === '') return null;
-  // Decimal comma ("1,5"); "1,500" stays text because it may be a thousands separator
-  if (/^[+\-−]?\d+,(\d{1,2}|\d{4,})$/.test(v)) v = v.replace(',', '.');
-  const n = Number(v.replace('−', '-'));
-  if (/^[+\-−]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(v) && Number.isFinite(n)) return n;
-  return v;
-}
-
 function show(v: Cell | undefined): string {
   if (v === null || v === undefined) return '';
   return typeof v === 'number' ? String(v) : v;
-}
-
-/** Copy of the sheet with cells set; grows columns and rows as needed; trims trailing empty cells. */
-export function setCells(sheet: Sheet, r0: number, c0: number, block: Cell[][]): Sheet {
-  const columns = sheet.columns.map((c) => ({ ...c, values: c.values.slice() }));
-  const width = Math.max(0, ...block.map((row) => row.length));
-  while (columns.length < c0 + width) columns.push({ id: newId('col'), name: columnLetter(columns.length), unit: '', values: [] });
-  block.forEach((row, i) => {
-    row.forEach((v, j) => {
-      const col = columns[c0 + j];
-      while (col.values.length < r0 + i) col.values.push(null);
-      col.values[r0 + i] = v;
-    });
-  });
-  for (const col of columns) while (col.values.length && (col.values[col.values.length - 1] === null || col.values[col.values.length - 1] === '')) col.values.pop();
-  return { ...sheet, columns };
 }
 
 export function Grid({
@@ -130,9 +104,9 @@ export function Grid({
     const ed = editRef.current;
     if (!ed) return;
     editRef.current = null;
-    const v = parseCell(ed.value);
     const old = sheet.columns[ed.c]?.values[ed.r] ?? null;
-    if (v !== old && !(v === null && old === undefined)) onChange(setCells(sheet, ed.r, ed.c, [[v]]));
+    // Untouched cells keep their value, also those left as text on purpose
+    if (ed.value !== show(old)) onChange(pasteCells(sheet, ed.r, ed.c, [[ed.value]]).sheet);
     setEdit(null);
     if (next) move(next);
     focusInput();
@@ -218,28 +192,10 @@ export function Grid({
       const text = e.clipboardData?.getData('text/plain') ?? '';
       if (!text) return;
       e.preventDefault();
-      const rows = splitDelimited(text, text.includes('\t') ? '\t' : ',');
-      let block: Cell[][] = rows.map((r) => r.map(parseCell));
-      let s = sheet;
-      // Pasting a table with a header row into an empty area: use it for column names
-      const targetEmpty = sheet.columns.slice(sel.c0, sel.c0 + (block[0]?.length ?? 0)).every((c) => c.values.every((v) => v === null));
-      if (sel.r0 === 0 && targetEmpty && block.length > 1 && block[0].some((v) => typeof v === 'string') && block[1].some((v) => typeof v === 'number')) {
-        const head = block[0];
-        block = block.slice(1);
-        s = setCells(sheet, 0, sel.c0, block);
-        s = {
-          ...s,
-          columns: s.columns.map((c, i) => {
-            const h = head[i - sel.c0];
-            if (i < sel.c0 || h === undefined || h === null) return c;
-            const m = String(h).match(/^(.*?)\s*[([]([^()[\]]{1,40})[)\]]\s*$/);
-            return { ...c, name: (m ? m[1] : String(h)).trim() || c.name, unit: m ? m[2].trim() : c.unit };
-          }),
-        };
-      } else s = setCells(sheet, sel.r0, sel.c0, block);
-      onChange(s);
+      const done = pasteCells(sheet, sel.r0, sel.c0, clipboardRows(text));
+      onChange(done.sheet);
       setAnchor({ r: sel.r0, c: sel.c0 });
-      setFocus({ r: sel.r0 + Math.max(0, block.length - 1), c: sel.c0 + Math.max(0, (block[0]?.length ?? 1) - 1) });
+      setFocus({ r: sel.r0 + Math.max(0, done.rows - 1), c: sel.c0 + Math.max(0, done.cols - 1) });
     };
     document.addEventListener('copy', onCopy);
     document.addEventListener('cut', onCut);
