@@ -14,6 +14,18 @@ export interface Summary {
   sum: number;
 }
 
+/** Smallest and largest value. Math.min(...values) fails beyond about 100,000 values. */
+export function minOf(v: number[]): number {
+  let m = Infinity;
+  for (const x of v) if (x < m) m = x;
+  return m;
+}
+export function maxOf(v: number[]): number {
+  let m = -Infinity;
+  for (const x of v) if (x > m) m = x;
+  return m;
+}
+
 /** Quantile with linear interpolation between order statistics (type 7, as in R and Excel). */
 export function quantile(sorted: number[], q: number): number {
   if (!sorted.length) return NaN;
@@ -106,7 +118,10 @@ export function histogram(values: number[], count: number | null = null): Bins {
   if (!v.length) return { edges: [], counts: [] };
   const min = v[0];
   const max = v[v.length - 1];
-  if (min === max) return { edges: [min - 0.5, min + 0.5], counts: [v.length] };
+  if (max - min <= Math.max(Math.abs(min), Math.abs(max)) * 1e-13) {
+    const d = Math.max(0.5, Math.abs(min) * 1e-9);
+    return { edges: [min - d, max + d], counts: [v.length] };
+  }
   let width: number;
   let start: number;
   let k: number;

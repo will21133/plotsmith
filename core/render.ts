@@ -2,7 +2,7 @@
 import { isTextColumn, num, type Column, type Figure, type Project, type Series, type Sheet, type Palette } from './model.ts';
 import { categoryScale, makeScale, type AxisScale } from './scale.ts';
 import { layoutText, textWidth, type FontFamily } from './text.ts';
-import { boxStats, histogram, quantile, type BoxStats } from './stats.ts';
+import { boxStats, histogram, maxOf, minOf, quantile, type BoxStats } from './stats.ts';
 import { renderPanels } from './panels.ts';
 import { compareGroups, mean, pText, spread, stars, type Comparison } from './compare.ts';
 import { evalModel, fitModel, MODEL_INFO as MODEL_NAMES, type FitResult } from './fit.ts';
@@ -195,7 +195,7 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
       r.fit = fitModel(fs0.model, sel.map((q) => q.x), sel.map((q) => q.y), fs0.degree, weighted ? sel.map((q) => q.ye) : undefined, fs0.absoluteSigma);
       for (const w of r.fit.warnings) warn(`Fit for “${r.label}”: ${w.en}`, `“${r.label}”的拟合：${w.zh}`);
       const xsSel = sel.map((q) => q.x);
-      r.fitRange = [Math.min(...xsSel), Math.max(...xsSel)];
+      r.fitRange = [minOf(xsSel), maxOf(xsSel)];
       fits.push({ seriesId: r.s.id, label: r.label, result: r.fit });
     } catch (e: any) {
       r.fitError = { en: `Fit for "${r.label}": ${e?.message ?? e}`, zh: `“${r.label}”的拟合：${e?.zh ?? e?.message ?? e}` };
@@ -218,6 +218,14 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
   // ---- Data extents ----
   const xLog = f.x.scale === 'log' && !categorical;
   const yLog = f.y.scale === 'log';
+  // A histogram on a log axis counts what the axis can show
+  if (xLog)
+    for (const r of series) {
+      if (r.s.kind !== 'histogram' || !r.pts.some((q) => q.y <= 0)) continue;
+      const n = r.pts.filter((q) => q.y <= 0).length;
+      r.hist = histogram(r.pts.map((q) => q.y).filter((v) => v > 0), r.s.bins);
+      warn(`${n} value${n > 1 ? 's' : ''} ≤ 0 in “${r.label}” left out of the histogram: a log axis cannot show them.`, `“${r.label}”中有 ${n} 个 ≤ 0 的值没有计入直方图：对数坐标无法显示。`);
+    }
   let xmin = Infinity;
   let xmax = -Infinity;
   let ymin = Infinity;
@@ -244,7 +252,9 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
   for (const r of series) {
     const k = r.s.kind;
     if (k === 'histogram' && r.hist && r.hist.counts.length) {
-      ex(r.hist.edges[0]);
+      // The first bin may begin at 0: then the axis begins near the smallest value
+      if (xLog && r.hist.edges[0] <= 0) for (const q of r.pts) ex(q.y);
+      else ex(r.hist.edges[0]);
       ex(r.hist.edges[r.hist.edges.length - 1]);
       r.hist.counts.forEach(ey);
       includeZero = true;
@@ -258,7 +268,8 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
       continue;
     }
     if (k === 'box') {
-      if (r.box) [r.box.lo, r.box.hi, ...r.box.outliers].forEach(ey);
+      if (r.box && yLog) for (const q of r.pts) ey(q.y);
+      else if (r.box) [r.box.lo, r.box.hi, ...r.box.outliers].forEach(ey);
       padBoxY = true;
       continue;
     }
@@ -270,6 +281,8 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
     for (const q of r.pts) {
       if (k === 'bar') {
         if (!categorical) {
+          if (xLog && q.x <= 0) continue;
+          ex(q.x);
           ex(q.x + barOffset(r) - barW / 2);
           ex(q.x + barOffset(r) + barW / 2);
         }
@@ -288,10 +301,12 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
     }
   }
   const names = (pred: (r: Resolved) => boolean) => series.filter(pred).map((r) => `“${r.label}”`).join(', ');
-  const negX = names((r) => r.pts.some((q) => q.x <= 0));
-  const negY = names((r) => r.s.kind !== 'histogram' && r.pts.some((q) => q.y <= 0));
+  const negX = names((r) => r.s.kind !== 'histogram' && r.pts.some((q) => q.x <= 0));
+  const negY = names((r) => r.s.kind !== 'histogram' && r.s.kind !== 'box' && r.pts.some((q) => q.y <= 0));
   if (xLog && negX) warn(`Points with x ≤ 0 in ${negX} are not shown on a log axis.`, `对数坐标上不显示 ${negX} 中 x ≤ 0 的点。`);
   if (yLog && negY) warn(`Points with y ≤ 0 in ${negY} are not shown on a log axis.`, `对数坐标上不显示 ${negY} 中 y ≤ 0 的点。`);
+  const negBox = names((r) => r.s.kind === 'box' && r.pts.some((q) => q.y <= 0));
+  if (yLog && negBox) warn(`${negBox} has values ≤ 0, which a log axis cannot show: the box plot is cut off at the bottom. Quartiles and median still count all values.`, `${negBox} 含有 ≤ 0 的值，对数坐标无法显示：箱线图在底部截断，四分位数和中位数仍按全部数据计算。`);
   // Fit curves count towards the y range only where they stay near the data
   for (const r of series) {
     if (!r.fit || !r.pts.length) continue;
@@ -457,6 +472,10 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
   const okY = (v: number) => Number.isFinite(v) && (!yLog || v > 0);
   const baseY = yLog ? py + ph : Y(Math.max(ys.min, Math.min(ys.max, 0)));
 
+  // What reaches down to 0 or below begins at the frame of a log axis
+  const X0 = (v: number) => (xLog && v <= 0 ? px : X(v));
+  const Y0 = (v: number) => (yLog && v <= 0 ? py + ph : Y(v));
+
   regions.push({ kind: 'plot', x: px, y: py, w: pw, h: ph });
   // Layers for SVG output: everything pushed since the last mark gets this group name
   let markAt = 0;
@@ -481,20 +500,20 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
         if (!r.hist) break;
         const { edges, counts } = r.hist;
         counts.forEach((n, i) => {
-          if (!n || !okX(edges[i]) || !okX(edges[i + 1]) || !okY(n)) return;
-          items.push(rect(X(edges[i]), Y(n), X(edges[i + 1]) - X(edges[i]), baseY - Y(n), c, INK, Math.min(lw, 0.5), 1));
+          if (!n || !okX(edges[i + 1]) || !okY(n)) return;
+          items.push(rect(X0(edges[i]), Y(n), X(edges[i + 1]) - X0(edges[i]), baseY - Y(n), c, INK, Math.min(lw, 0.5), 1));
         });
         break;
       }
       case 'bar': {
         for (const q of r.pts) {
           const cx = q.x + barOffset(r);
-          const x0 = X(cx - barW / 2);
+          if (!okX(q.x) || !okX(cx + barW / 2) || !okY(q.y)) continue;
+          const x0 = X0(cx - barW / 2);
           const x1 = X(cx + barW / 2);
-          if (!okY(q.y)) continue;
           const yv = Y(q.y);
           items.push(rect(x0, Math.min(yv, baseY), x1 - x0, Math.abs(baseY - yv), c, INK, Math.min(lw, 0.6), 1));
-          if (q.ye !== null) items.push(...errorBar(X(cx), q.y, Math.abs(q.ye), Y, okY, (x1 - x0) * 0.2, INK, Math.max(0.5, lw * 0.75), 'v'));
+          if (q.ye !== null && okX(cx)) items.push(...errorBar(X(cx), q.y, Math.abs(q.ye), Y, okY, (x1 - x0) * 0.2, INK, Math.max(0.5, lw * 0.75), 'v'));
         }
         break;
       }
@@ -512,20 +531,26 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
       }
       case 'box': {
         const b = r.box;
-        if (!b) break;
+        if (!b || !r.pts.some((q) => okY(q.y))) break;
         const i = categories.indexOf(r.label) + 1;
         const half = (0.5 * pw) / Math.max(1, categories.length) / 2;
         const cx = X(i);
-        const yq1 = Y(b.q1);
-        const yq3 = Y(b.q3);
-        items.push(rect(cx - half, yq3, 2 * half, yq1 - yq3, c, null, 0, 0.25, false));
-        items.push(rect(cx - half, yq3, 2 * half, yq1 - yq3, null, c, lw, 1, false));
-        items.push(line([[cx - half, Y(b.median)], [cx + half, Y(b.median)]], c, lw * 1.5, false));
-        items.push(line([[cx, yq3], [cx, Y(b.hi)]], c, lw, false), line([[cx, yq1], [cx, Y(b.lo)]], c, lw, false));
-        items.push(line([[cx - half / 2, Y(b.hi)], [cx + half / 2, Y(b.hi)]], c, lw, false), line([[cx - half / 2, Y(b.lo)], [cx + half / 2, Y(b.lo)]], c, lw, false));
+        const yq1 = Y0(b.q1);
+        const yq3 = Y0(b.q3);
+        if (okY(b.q3)) {
+          items.push(rect(cx - half, yq3, 2 * half, yq1 - yq3, c, null, 0, 0.25, false));
+          items.push(rect(cx - half, yq3, 2 * half, yq1 - yq3, null, c, lw, 1, false));
+        }
+        if (okY(b.median)) items.push(line([[cx - half, Y(b.median)], [cx + half, Y(b.median)]], c, lw * 1.5, false));
+        if (okY(b.hi)) {
+          items.push(line([[cx, yq3], [cx, Y(b.hi)]], c, lw, false));
+          if (okY(b.q1)) items.push(line([[cx, yq1], [cx, Y0(b.lo)]], c, lw, false));
+          items.push(line([[cx - half / 2, Y(b.hi)], [cx + half / 2, Y(b.hi)]], c, lw, false));
+        }
+        if (okY(b.lo)) items.push(line([[cx - half / 2, Y(b.lo)], [cx + half / 2, Y(b.lo)]], c, lw, false));
         if (s.points) items.push(...dots(r, cx, half, Y, okY));
         else for (const o of b.outliers) if (okY(o)) items.push({ t: 'circle', cx, cy: Y(o), r: s.markerSize / 2.5, stroke: c, fill: null, width: Math.max(0.4, lw * 0.75), clip: false });
-        regions.push({ kind: 'series', id: s.id, x: cx - half, y: Y(b.hi), w: 2 * half, h: Y(b.lo) - Y(b.hi) });
+        regions.push({ kind: 'series', id: s.id, x: cx - half, y: Y0(b.hi), w: 2 * half, h: Y0(b.lo) - Y0(b.hi) });
         break;
       }
       default: {
@@ -568,7 +593,7 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
         if (visible.length) {
           const xs2 = visible.map((q) => X(q.x));
           const ys2 = visible.map((q) => Y(q.y));
-          regions.push({ kind: 'series', id: s.id, x: Math.min(...xs2) - 3, y: Math.min(...ys2) - 3, w: Math.max(...xs2) - Math.min(...xs2) + 6, h: Math.max(...ys2) - Math.min(...ys2) + 6 });
+          regions.push({ kind: 'series', id: s.id, x: minOf(xs2) - 3, y: minOf(ys2) - 3, w: maxOf(xs2) - minOf(xs2) + 6, h: maxOf(ys2) - minOf(ys2) + 6 });
         }
       }
     }
@@ -751,9 +776,9 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
 function fitSamples(r: Resolved, xLog: boolean, n: number): [number][] {
   const xs = r.pts.map((q) => q.x).filter((v) => Number.isFinite(v) && (!xLog || v > 0));
   if (!xs.length) return [];
-  let lo = r.fitRange ? r.fitRange[0] : Math.min(...xs);
-  let hi = r.fitRange ? r.fitRange[1] : Math.max(...xs);
-  if (r.fit && (r.fit.model === 'power' || r.fit.model === 'logarithmic')) lo = Math.max(lo, Math.min(...xs.filter((v) => v > 0)));
+  let lo = r.fitRange ? r.fitRange[0] : minOf(xs);
+  let hi = r.fitRange ? r.fitRange[1] : maxOf(xs);
+  if (r.fit && (r.fit.model === 'power' || r.fit.model === 'logarithmic')) lo = Math.max(lo, minOf(xs.filter((v) => v > 0)));
   if (lo === hi) return [[lo]];
   const out: [number][] = [];
   for (let i = 0; i < n; i++) {
@@ -861,7 +886,7 @@ function coverage(shapes: Prim[], r: { x: number; y: number; w: number; h: numbe
       // Filled rectangle (bar): count covered samples
       const xs = pts.map((p) => p[1]);
       const ys = pts.map((p) => p[2]);
-      const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+      const x0 = minOf(xs), x1 = maxOf(xs), y0 = minOf(ys), y1 = maxOf(ys);
       for (const [sx, sy] of samples) if (sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1) cost += 1;
       continue;
     }

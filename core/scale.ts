@@ -59,14 +59,15 @@ export function linearTicks(min: number, max: number, target: number, fixedStep:
   const maxAbs = Math.max(Math.abs(min), Math.abs(max));
   const first = Math.ceil(min / step - 1e-9);
   const last = Math.floor(max / step + 1e-9);
-  for (let i = first; i <= last && ticks.length < 200; i++) {
-    const v = i * step || 0; // no −0
+  // Counted from the first tick: beyond 2^53, i + 1 is i again and the loop would never end
+  for (let k = 0; k <= last - first && k < 200; k++) {
+    const v = (first + k) * step || 0; // no −0
     ticks.push({ v, label: formatTick(v, step, maxAbs) });
   }
   const ms = step / 2;
   const mf = Math.ceil(min / ms - 1e-9);
   const ml = Math.floor(max / ms + 1e-9);
-  for (let i = mf; i <= ml && minor.length < 400; i++) if (i % 2 !== 0) minor.push(i * ms);
+  for (let k = 0; k <= ml - mf && k < 800; k++) if ((mf + k) % 2 !== 0) minor.push((mf + k) * ms);
   return { ticks, minor, step };
 }
 
@@ -79,7 +80,7 @@ export function logTicks(min: number, max: number, target: number) {
     // Less than a decade: 1-2-5 style values inside the range
     const vals = new Set<number>();
     for (let e = Math.floor(lo) - 1; e <= Math.ceil(hi); e++) for (const m of [1, 2, 3, 5]) vals.add(m * 10 ** e);
-    const inside = [...vals].filter((v) => v >= min * 0.999999 && v <= max * 1.000001).sort((a, b) => a - b);
+    const inside = [...vals].filter((v) => Number.isFinite(v) && v >= min * 0.999999 && v <= max * 1.000001).sort((a, b) => a - b);
     const maxAbs = max;
     for (const v of inside) ticks.push({ v, label: formatTick(v, 10 ** Math.floor(Math.log10(v)), maxAbs >= 1e5 || min < 1e-3 ? maxAbs : 1) });
     for (let e = Math.floor(lo); e <= Math.ceil(hi); e++) for (let m = 1; m <= 9; m++) {
@@ -174,6 +175,10 @@ export function makeScale(r: RangeRequest): AxisScale {
       }
     }
     if (max <= min) max = min * 10;
+    // The next decade may lie beyond the largest or smallest number there is
+    if (!(max <= Number.MAX_VALUE)) max = Number.MAX_VALUE;
+    if (!(min >= Number.MIN_VALUE)) min = Number.MIN_VALUE;
+    if (max <= min) min = max / 10;
     const t = logTicks(min, max, r.target);
     const a = Math.log10(min);
     const b = Math.log10(max);
@@ -191,7 +196,8 @@ export function makeScale(r: RangeRequest): AxisScale {
     lo = 0;
     hi = 1;
   }
-  if (lo === hi) {
+  // Also values that differ by rounding only: no tick fits between them
+  if (hi - lo <= Math.max(Math.abs(lo), Math.abs(hi)) * 1e-13) {
     const d = Math.abs(lo) * 0.1 || 1;
     lo -= d;
     hi += d;
@@ -212,7 +218,7 @@ export function makeScale(r: RangeRequest): AxisScale {
     // Bars and histograms rise to the next major tick, so the top of the axis is labelled
     if (r.max === null) max = zeroHi ? 0 : r.includeZero ? Math.ceil(max / step - 1e-9) * step : max + pad;
   }
-  if (max <= min) max = min + 1;
+  if (max <= min) max = min + (Math.abs(min) > 1e12 ? Math.abs(min) * 0.1 : 1);
   const t = linearTicks(min, max, r.target, r.step ?? null, r.integer);
   return { kind: 'linear', min, max, ticks: t.ticks, minor: t.minor, norm: (v) => (v - min) / (max - min) };
 }

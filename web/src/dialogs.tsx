@@ -3,23 +3,18 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, FileUp } from 'lucide-react';
 import type { Figure } from '../../core/model.ts';
 import { parseTable, type ParsedTable } from '../../core/table.ts';
+import { decodeText } from '../../core/numbers.ts';
 import { api, type Info, type Saved } from './api.ts';
 import { errText, getLang, t } from './i18n.ts';
 import { Check, Modal, Row, Segmented, TextInput, toast } from './ui.tsx';
 
-/** Read a text file; falls back to GB18030 for CSV files saved by Chinese Excel. */
+/** Read a text file, whatever encoding Excel or an instrument gave it. */
 export async function readTextFile(file: File): Promise<string> {
-  const buf = await file.arrayBuffer();
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(buf);
-  } catch {
-    try {
-      return new TextDecoder('gb18030').decode(buf);
-    } catch {
-      return new TextDecoder('windows-1252').decode(buf);
-    }
-  }
+  return decodeText(new Uint8Array(await file.arrayBuffer()));
 }
+
+/** Longer texts are not put into the text box: the browser would need many seconds to lay them out */
+const BOX_LIMIT = 200_000;
 
 export function ImportDialog({ onClose, onImport, initialText, initialName }: { onClose: () => void; onImport: (name: string, t: ParsedTable) => void; initialText?: string; initialName?: string }) {
   const [text, setText] = useState(initialText ?? '');
@@ -38,6 +33,7 @@ export function ImportDialog({ onClose, onImport, initialText, initialName }: { 
       return null;
     }
   }, [text, header, book]);
+  const long = text.length > BOX_LIMIT;
   const pick = async (f: File) => {
     if (/\.numbers$/i.test(f.name)) {
       setError(t('xlsxNotSupported'));
@@ -107,9 +103,17 @@ export function ImportDialog({ onClose, onImport, initialText, initialName }: { 
       <textarea
         className="paste"
         placeholder={t('pasteHere')}
-        value={text}
+        value={long ? `${text.slice(0, 2000)}\n…` : text}
+        readOnly={long}
         spellCheck={false}
         onChange={(e) => (setBook([]), setText(e.target.value))}
+        onPaste={(e) => {
+          const s = e.clipboardData.getData('text/plain');
+          if (!long && s.length + text.length <= BOX_LIMIT) return;
+          e.preventDefault();
+          setBook([]);
+          setText(s);
+        }}
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault();
@@ -117,6 +121,14 @@ export function ImportDialog({ onClose, onImport, initialText, initialName }: { 
           if (f) pick(f);
         }}
       />
+      {long && (
+        <p className="muted small">
+          {t('longText')}{' '}
+          <button type="button" className="btn" onClick={() => setText('')}>
+            {t('clearText')}
+          </button>
+        </p>
+      )}
       {error && <p className="error">{error}</p>}
       {parsed && (
         <>
@@ -129,6 +141,7 @@ export function ImportDialog({ onClose, onImport, initialText, initialName }: { 
               {t('rowsCount', { n: parsed.rows })} · {parsed.columns.length} {t('columns')}
             </span>
           </div>
+          {parsed.notes.length > 0 && <p className="muted small import-notes">{parsed.notes.map((n) => n[getLang()]).join(' ')}</p>}
           <div className="preview-table">
             <table>
               <thead>

@@ -2,6 +2,7 @@
 // nonlinear models. Parameter standard errors come from the covariance matrix
 // s²·(JᵀJ)⁻¹ at the solution. Accuracy is checked against NIST StRD datasets.
 import { UserError, type FitModel } from './model.ts';
+import { maxOf, minOf } from './stats.ts';
 
 export interface FitResult {
   model: FitModel;
@@ -112,6 +113,34 @@ export function lstsq(A: number[][], b: number[]): { x: number[]; xtxInv: number
   return { x: xs.map((v, j) => v / scale[j]), xtxInv: C, rank };
 }
 
+/** From this many points on, large systems are first reduced to a small one that has the same solution */
+const LARGE = 2000;
+
+/** The first k rows of the QR decomposition of A, and of Qᵀb: least squares with them gives what A and b would give. */
+function reduceRows(A: number[][], b: number[]): { A: number[][]; b: number[] } {
+  const m = A.length;
+  const k = A[0].length;
+  const cols = Array.from({ length: k + 1 }, (_, j) => Float64Array.from({ length: m }, (_, i) => (j < k ? A[i][j] : b[i])));
+  for (let j = 0; j < k; j++) {
+    const v = cols[j].slice();
+    let norm = 0;
+    for (let i = j; i < m; i++) norm += v[i] * v[i];
+    norm = Math.sqrt(norm);
+    if (norm === 0) continue;
+    v[j] += v[j] > 0 ? norm : -norm;
+    let vv = 0;
+    for (let i = j; i < m; i++) vv += v[i] * v[i];
+    for (let c = j; c <= k; c++) {
+      const col = cols[c];
+      let d = 0;
+      for (let i = j; i < m; i++) d += v[i] * col[i];
+      const f = (2 * d) / vv;
+      for (let i = j; i < m; i++) col[i] -= f * v[i];
+    }
+  }
+  return { A: Array.from({ length: k }, (_, i) => Array.from({ length: k }, (_, j) => (j < i ? 0 : cols[j][i]))), b: Array.from({ length: k }, (_, i) => cols[k][i]) };
+}
+
 // ---------------- Generic fitting ----------------
 
 export type ModelFn = (x: number, p: number[]) => number;
@@ -205,11 +234,13 @@ export function levenbergMarquardt(x: number[], y: number[], f: ModelFn, p0: num
       for (let i = 0; i < n; i++) s += J[i][j] * J[i][j];
       D[j] = Math.sqrt(s) || 1;
     }
+    // Each try below only changes λ, so many points need to be worked through once per step only
+    const sys = n > LARGE ? reduceRows(J, r) : { A: J, b: r };
     let improved = false;
     for (let tries = 0; tries < 40; tries++) {
       // Solve min ‖[J; √λ D] δ − [r; 0]‖ by QR: stable even when JᵀJ is ill-conditioned
-      const A = J.map((row) => row.slice());
-      const b = r.slice();
+      const A = sys.A.map((row) => row.slice());
+      const b = sys.b.slice();
       for (let j = 0; j < k; j++) {
         const row = new Array(k).fill(0);
         row[j] = Math.sqrt(lambda) * D[j];
@@ -421,36 +452,55 @@ export function fitModel(model: FitModel, xs: number[], ys: number[], degree = 2
     }
     case 'exp_offset': {
       // Try several asymptotes, take a log-linear start for each, keep the best LM result
-      const ymin = Math.min(...y);
-      const ymax = Math.max(...y);
+      const ymin = minOf(y);
+      const ymax = maxOf(y);
       const span = ymax - ymin || Math.abs(ymax) || 1;
       const f = (t: number, p: number[]) => p[0] + p[1] * Math.exp(p[2] * t);
       const jac = (t: number, p: number[]) => {
         const e = Math.exp(p[2] * t);
         return [1, e, p[1] * t * e];
       };
-      let best: ReturnType<typeof levenbergMarquardt> | null = null;
+      let best = null as ReturnType<typeof levenbergMarquardt> | null;
       let lastErr: unknown = null;
-      for (const y0 of [ymin - 0.05 * span, ymax + 0.05 * span, ymin - 0.5 * span, ymax + 0.5 * span, ymin - 3 * span, ymax + 3 * span]) {
-        const sign = y0 < ymin ? 1 : -1;
-        const px: number[] = [];
-        const py: number[] = [];
-        x.forEach((xi, i) => {
-          const d = sign * (y[i] - y0);
-          if (d > 0) {
-            px.push(xi);
-            py.push(Math.log(d));
+      const asymptotes = [ymin - 0.05 * span, ymax + 0.05 * span, ymin - 0.5 * span, ymax + 0.5 * span, ymin - 3 * span, ymax + 3 * span];
+      const search = (xs: number[], ys: number[], ws: number[] | undefined) => {
+        for (const y0 of asymptotes) {
+          const sign = y0 < ymin ? 1 : -1;
+          const px: number[] = [];
+          const py: number[] = [];
+          xs.forEach((xi, i) => {
+            const d = sign * (ys[i] - y0);
+            if (d > 0) {
+              px.push(xi);
+              py.push(Math.log(d));
+            }
+          });
+          if (px.length < 2 || new Set(px).size < 2) continue;
+          const l = fitLinearBasis(px, py, [() => 1, (t) => t]);
+          try {
+            const r = levenbergMarquardt(xs, ys, f, [y0, sign * Math.exp(l.params[0]), l.params[1]], { jac, weights: ws });
+            if (!best || r.sse < best.sse) best = r;
+          } catch (e) {
+            lastErr = e;
           }
-        });
-        if (px.length < 2 || new Set(px).size < 2) continue;
-        const l = fitLinearBasis(px, py, [() => 1, (t) => t]);
-        try {
-          const r = levenbergMarquardt(x, y, f, [y0, sign * Math.exp(l.params[0]), l.params[1]], { jac, weights: w });
-          if (!best || r.sse < best.sse) best = r;
-        } catch (e) {
-          lastErr = e;
+        }
+      };
+      if (x.length > LARGE) {
+        // Many points: a sample of them, even along x, finds the right start; the fit itself then uses all
+        const order = x.map((_, i) => i).sort((a, b) => x[a] - x[b]);
+        const pick = Array.from({ length: 500 }, (_, i) => order[Math.round((i * (order.length - 1)) / 499)]);
+        search(pick.map((i) => x[i]), pick.map((i) => y[i]), w ? pick.map((i) => w![i]) : undefined);
+        const start = best as ReturnType<typeof levenbergMarquardt> | null;
+        best = null;
+        if (start) {
+          try {
+            best = levenbergMarquardt(x, y, f, start.params, { jac, weights: w });
+          } catch {
+            // The search over all points follows
+          }
         }
       }
+      if (!best) search(x, y, w);
       if (!best) throw lastErr ?? new UserError('The fit did not converge.', '拟合没有收敛。');
       r = best;
       names = ['y0', 'A', 'b'];
@@ -486,8 +536,8 @@ export function fitModel(model: FitModel, xs: number[], ys: number[], degree = 2
       const sx = order.map((i) => x[i]);
       const sy = order.map((i) => y[i]);
       const swt = w ? order.map((i) => w![i]) : undefined;
-      const ymin = Math.min(...sy);
-      const ymax = Math.max(...sy);
+      const ymin = minOf(sy);
+      const ymax = maxOf(sy);
       // Peak or dip: whichever deviates more from the median
       const med = [...sy].sort((a, b) => a - b)[Math.floor(sy.length / 2)];
       const up = ymax - med >= med - ymin;
@@ -530,7 +580,7 @@ export function fitModel(model: FitModel, xs: number[], ys: number[], degree = 2
   });
   if (dropped.domain) warnings.push({ en: `${dropped.domain} point${dropped.domain > 1 ? 's' : ''} with x ≤ 0 left out (the ${model} model needs x > 0).`, zh: `${dropped.domain} 个 x ≤ 0 的点未使用（该模型要求 x > 0）。` });
   if (dropped.sigma) warnings.push({ en: `${dropped.sigma} point${dropped.sigma > 1 ? 's' : ''} without a positive error left out of the weighted fit.`, zh: `${dropped.sigma} 个没有正误差的点未参与加权拟合。` });
-  if (model === 'gaussian' && (r.params[2] < Math.min(...x) || r.params[2] > Math.max(...x))) {
+  if (model === 'gaussian' && (r.params[2] < minOf(x) || r.params[2] > maxOf(x))) {
     warnings.push({ en: 'The fitted peak centre lies outside the data range; a Gaussian may not suit these data.', zh: '拟合得到的峰中心在数据范围之外，数据可能不适合用高斯模型。' });
   }
   return {

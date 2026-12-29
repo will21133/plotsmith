@@ -29,6 +29,7 @@ import { parseTable, sheetFromColumns, sheetFromTable } from '../core/table.ts';
 import { workbook } from '../app/xlsx.ts';
 import { figureSize } from '../core/panels.ts';
 import { comparisonReport, TESTS } from '../core/compare.ts';
+import { decodeText } from '../core/numbers.ts';
 import { DEFAULT_STYLE_ASPECTS, describeSheet, figureSpec, fitFromSpec, makeSeries, patchFigure, patchSeries, projectOutline, quickFigure, removeSheet, STYLE_ASPECTS, uniqueName, withStyle, type SeriesSpec, type StyleAspect } from '../core/ops.ts';
 import { fitModel, MODEL_INFO } from '../core/fit.ts';
 import { exampleProject } from '../core/examples.ts';
@@ -298,7 +299,7 @@ export function createMcpServer(store: Store): McpServer {
           src = all[0].text;
           name ??= all.length > 1 || worksheet ? all[0].name : basename(p, extname(p));
         } else {
-          src = readFileSync(p, 'utf8');
+          src = decodeText(readFileSync(p));
           name ??= basename(p, extname(p));
         }
       }
@@ -306,7 +307,7 @@ export function createMcpServer(store: Store): McpServer {
       const t = parseTable(src, { header: has_header });
       return edit(project_id, (p) => {
         const sheet = sheetFromTable(uniqueName(p.sheets.map((s) => s.name), (name || 'Data').slice(0, 200)), t);
-        return { project: { ...p, sheets: [...p.sheets, sheet] }, result: { ...describeSheet(sheet), detected: { delimiter: DELIMITER_NAMES[t.delimiter] ?? t.delimiter, header: t.hasHeader }, ...(others.length ? { other_worksheets: others } : {}) } };
+        return { project: { ...p, sheets: [...p.sheets, sheet] }, result: { ...describeSheet(sheet), detected: { delimiter: DELIMITER_NAMES[t.delimiter] ?? t.delimiter, header: t.hasHeader, ...(t.notes.length ? { notes: t.notes.map((n) => n.en) } : {}) }, ...(others.length ? { other_worksheets: others } : {}) } };
       });
     }),
   );
