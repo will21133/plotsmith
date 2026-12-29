@@ -1,4 +1,5 @@
 // Start page: project list.
+import { UpdateNote } from './UpdateNote.tsx';
 import { useEffect, useRef, useState } from 'react';
 import { FileUp, FolderOpen, Plus, MoreHorizontal, BookOpen, Plug } from 'lucide-react';
 import { api, type ProjectInfo } from './api.ts';
@@ -13,7 +14,6 @@ import exampleZh from './images/example-zh.png';
 export function Home({ onOpen }: { onOpen: (id: string) => void }) {
   const lang = useLang();
   const [list, setList] = useState<ProjectInfo[] | null>(null);
-  const [version, setVersion] = useState('');
   const [confirm, setConfirm] = useState<ProjectInfo | null>(null);
   const [ai, setAi] = useState(false);
   const file = useRef<HTMLInputElement>(null);
@@ -25,7 +25,6 @@ export function Home({ onOpen }: { onOpen: (id: string) => void }) {
   }, []);
   useEffect(() => {
     load();
-    api.info().then((i) => setVersion(i.version), () => {});
   }, []);
 
   const create = async (example: boolean) => {
@@ -164,7 +163,7 @@ export function Home({ onOpen }: { onOpen: (id: string) => void }) {
         )}
       </main>
       <footer className="home-foot muted small">
-        Plotsmith {version} · GPL-3.0 ·{' '}
+        <UpdateNote app="Plotsmith" /> · GPL-3.0 ·{' '}
         <a href="https://github.com/will21133/plotsmith" target="_blank" rel="noreferrer">
           GitHub
         </a>
