@@ -1,6 +1,6 @@
 # Plotsmith: scientific plots with error bars and curve fits
 
-Paste a table from Excel and get a figure you can put in a paper: error bars, fitted line, right size in millimetres, vector PDF. Free, for Mac and Windows.
+Open an Excel file, or paste a table, and get a figure you can put in a paper: error bars, fitted line, right size in millimetres, vector PDF. Free, for Mac and Windows.
 
 [**Download**](https://github.com/will21133/plotsmith/releases/latest) · [中文](docs/README.zh-CN.md)
 
@@ -25,9 +25,11 @@ I made it because Origin runs on Windows only and costs money, Excel charts need
   </tr>
 </table>
 
-Scatter, line, grouped bar, histogram and box plots. Fits: straight line, polynomial, exponential, power, logarithm, Gaussian, each with standard errors and R².
+Scatter, line, grouped bar, histogram and box plots, and means of groups with error bars. Several figures can go on one page as A, B, C. Fits: straight line, polynomial, exponential, power, logarithm, Gaussian, each with standard errors and R².
 
-**It does not do** statistical tests, 3D, heat maps or contour plots. It cannot open Origin files, and it reads CSV but not `.xlsx` yet, so copy and paste from Excel. If you need those, look at [LabPlot](https://labplot.org) (free, more features), Origin or Prism.
+For groups it runs the usual tests (Welch's t test, paired t test, Mann-Whitney, one-way ANOVA with Tukey), draws the brackets with stars or p values, and writes the sentence for the caption. The results agree with SciPy to seven digits. Which test fits your study is still for you to decide.
+
+**It does not do** two-way ANOVA, repeated measures, 3D, heat maps or contour plots. It cannot open Origin files. If you need those, look at [LabPlot](https://labplot.org) (free, more features), Origin or Prism.
 
 ## Can I trust the fits?
 
@@ -53,7 +55,7 @@ You can check them. NIST, the US standards institute, publishes data sets with c
 
 Your computer will warn you the first time, because I have not bought a developer certificate. On a Mac, open **System Settings → Privacy & Security** and choose **Open Anyway**. On Windows, **More info → Run anyway**. If that makes you uneasy, the installers are built in public by [GitHub Actions](https://github.com/will21133/plotsmith/actions) from the code you see here, or you can run it from source (below).
 
-It works offline and has no account. Projects are plain files in `Documents/Plotsmith`.
+It works offline and has no account. Projects are plain files in `Documents/Plotsmith`. It goes online only when you ask it to check for a new version, and then it asks GitHub for the version number and nothing more.
 
 ## Letting an AI do it
 
@@ -65,14 +67,17 @@ If you use Claude or another assistant that supports MCP, it can draw in Plotsmi
 
 **My labels are in Chinese, or need subscripts.** Both work. Write `H_2O`, `m^2` or `s^{-1}`.
 
-**Is it finished?** No, it is an early version (0.1). It does the six kinds of figures above well. Tell me what stops you: [open an issue](https://github.com/will21133/plotsmith/issues).
+**Is it finished?** No, it is an early version (0.1). It does the kinds of figures above well. Tell me what stops you: [open an issue](https://github.com/will21133/plotsmith/issues).
 
 <details>
 <summary><b>Everything it can do, in detail</b></summary>
 
 | | |
 |---|---|
-| **Chart types** | Scatter, line, line + symbol, bar (grouped), histogram, box plot. Several series per figure. |
+| **Data** | Excel `.xlsx` (choose the sheet), CSV, TSV, or paste. |
+| **Comparisons** | Means of groups with SD, SEM or 95 % CI and single values; Welch, paired, Mann-Whitney, ANOVA with Tukey; Holm correction for several pairs. |
+| **Pages** | Several figures on one page with letters; each keeps its size and font size. |
+| **Chart types** | Scatter, line, line + symbol, bar (grouped), histogram, box plot, means of groups. Several series per figure. |
 | **Error bars** | Vertical and horizontal, from any column (SD, SEM, CI). Columns named *SD*, *SE*, *error* are picked up automatically. |
 | **Axes** | Linear or logarithmic, automatic or fixed limits, minor ticks, grid lines, ticks in or out, open or boxed frame. Labels support superscripts and subscripts (`m^2`, `s^{-1}`, `H_2O`). |
 | **Curve fitting** | Linear, polynomial (degree 2–6), exponential, exponential with offset, power, logarithmic, Gaussian. Parameters with standard errors, R², adjusted R² and residual SD. |
@@ -83,7 +88,7 @@ If you use Claude or another assistant that supports MCP, it can draw in Plotsmi
 | **Data** | Spreadsheet editor with copy and paste from Excel, Numbers and Google Sheets. Imports CSV, TSV and text files; detects delimiters, header rows, units in headers like `Time (s)`, European decimal commas and GB18030-encoded files from Chinese Excel. Column statistics (n, mean, SD, SEM, median, range). |
 | **Projects** | Autosave, undo and redo, one `.plotsmith` file per project (plain JSON). |
 | **Languages** | English and Simplified Chinese. |
-| **AI** | Built-in MCP server with 19 tools. |
+| **AI** | Built-in MCP server with 20 tools. |
 
 </details>
 

@@ -3,7 +3,7 @@
 import { z } from 'zod';
 import { TESTS } from './compare.ts';
 
-export const APP_VERSION = '0.1.4';
+export const APP_VERSION = '0.2.0';
 export const FILE_EXT = '.plotsmith';
 
 /** An error whose message is safe to show to the user. */
