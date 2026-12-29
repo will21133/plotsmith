@@ -4,7 +4,7 @@ Open an Excel file, or paste a table, and get a figure you can put in a paper: e
 
 [**Download**](https://github.com/will21133/plotsmith/releases/latest) · [中文](docs/README.zh-CN.md)
 
-![Pasting six measurements, making a scatter plot, adding a linear fit and exporting it](docs/images/demo.gif)
+![Opening an Excel file with six measurements, making a scatter plot, adding a linear fit and exporting it](docs/images/demo.gif)
 
 That is the whole job, start to finish. The column called *SD* became the error bars by itself, and the figure is 85 mm wide, one journal column, with 8 pt text.
 
@@ -76,7 +76,6 @@ If you use Claude or another assistant that supports MCP, it can draw in Plotsmi
 
 | | |
 |---|---|
-| **Data** | Excel `.xlsx` (choose the sheet), CSV, TSV, or paste. |
 | **Comparisons** | Means of groups with SD, SEM or 95 % CI and single values; Welch, paired, Mann-Whitney, ANOVA with Tukey; Holm correction for several pairs. |
 | **Pages** | Several figures on one page with letters; each keeps its size and font size. |
 | **Chart types** | Scatter, line, line + symbol, bar (grouped), histogram, box plot, means of groups. Several series per figure. |
@@ -87,7 +86,7 @@ If you use Claude or another assistant that supports MCP, it can draw in Plotsmi
 | **Journal-ready output** | Sizes in millimetres with presets for single column (85 mm), 1.5 column, double column (175 mm) and slides. Arial or Times, font size in points. |
 | **Export** | Vector **PDF** (text converted to outlines, so it looks the same everywhere, including Chinese and other scripts), **SVG** for Illustrator or Inkscape, **PNG** at 300, 600 or 1200 dpi with the resolution stored in the file. |
 | **Colours** | Colour-blind-safe Okabe–Ito palette by default; Tableau 10, Viridis and grayscale. |
-| **Data** | Spreadsheet editor with copy and paste from Excel, Numbers and Google Sheets. Imports CSV, TSV and text files; detects delimiters, header rows, units in headers like `Time (s)`, European decimal commas and GB18030-encoded files from Chinese Excel. Column statistics (n, mean, SD, SEM, median, range). |
+| **Data** | Spreadsheet editor with copy and paste from Excel, Numbers and Google Sheets. Opens Excel `.xlsx` (choose the sheet), CSV, TSV and text files; detects delimiters, header rows, units in headers like `Time (s)`, European decimal commas and GB18030-encoded files from Chinese Excel. Column statistics (n, mean, SD, SEM, median, range). |
 | **Projects** | Autosave, undo and redo, one `.plotsmith` file per project (plain JSON). |
 | **Languages** | English and Simplified Chinese. |
 | **AI** | Built-in MCP server with 20 tools. |
