@@ -111,6 +111,9 @@ export const exactNumber = (v: number): string => (/^-?\d+\.\d+$/.test(String(v)
 /** The same number as people write it, for headings */
 export const withoutExactMark = (s: string): string => (EXACT.test(s) ? s.slice(0, -2) : s);
 
+/** The text of a worksheet as it is shown to people */
+export const readable = (text: string): string => text.replace(/(^|[\t\n])(-?\d+\.\d+)e0(?=[\t\n]|$)/g, '$1$2');
+
 /** Looks at all cells and decides what a comma and a point mean in this table. */
 export function numberStyle(cells: Iterable<string>, semicolons = false): NumberStyle {
   let commaDecimal = 0;

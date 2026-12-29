@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, FileUp } from 'lucide-react';
 import type { Figure } from '../../core/model.ts';
+import { readable } from '../../core/numbers.ts';
 import { parseTable, type ParsedTable } from '../../core/table.ts';
 import { decodeText } from '../../core/numbers.ts';
 import { api, type Info, type Saved } from './api.ts';
@@ -34,6 +35,7 @@ export function ImportDialog({ onClose, onImport, initialText, initialName }: { 
     }
   }, [text, header, book]);
   const long = text.length > BOX_LIMIT;
+  const shown = useMemo(() => (book.length ? readable(text) : text), [text, book]);
   const pick = async (f: File) => {
     if (/\.numbers$/i.test(f.name)) {
       setError(t('xlsxNotSupported'));
@@ -103,7 +105,7 @@ export function ImportDialog({ onClose, onImport, initialText, initialName }: { 
       <textarea
         className="paste"
         placeholder={t('pasteHere')}
-        value={long ? `${text.slice(0, 2000)}\n…` : text}
+        value={long ? `${shown.slice(0, 2000)}\n…` : shown}
         readOnly={long}
         spellCheck={false}
         onChange={(e) => (setBook([]), setText(e.target.value))}

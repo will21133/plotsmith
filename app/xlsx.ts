@@ -1,4 +1,5 @@
 // Minimal reader for Excel workbooks (.xlsx): zip and a few XML parts. Values, shared and inline text, and dates by cell style.
+import { exactNumber } from '../core/numbers.ts';
 import { inflateRawSync } from 'node:zlib';
 import { UserError, type Cell } from '../core/model.ts';
 import { MAX_COLS, MAX_ROWS } from '../core/table.ts';
@@ -186,7 +187,7 @@ export function readXlsx(buf: Buffer, sheetName?: string): XlsxSheet {
 
 /** A worksheet as tab-separated text, so that headings, units and gaps are recognised the same way as in pasted cells. */
 export function sheetText(rows: Cell[][]): string {
-  const field = (v: Cell) => (v === null ? '' : typeof v === 'number' ? String(v) : /[\t"\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+  const field = (v: Cell) => (v === null ? '' : typeof v === 'number' ? exactNumber(v) : /[\t"\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
   return rows.map((r) => r.map(field).join('\t')).join('\n');
 }
 
