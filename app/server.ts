@@ -1,6 +1,7 @@
 // Local HTTP service for the interface. Listens on 127.0.0.1 only.
 // - Checks the Host header (DNS rebinding) and the Origin of every change request.
 // - Change requests must be JSON, which cross-site forms cannot send.
+import { workbook } from './xlsx.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFileSync, existsSync, statSync, writeFileSync, mkdirSync, appendFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -137,6 +138,7 @@ export function makeServer(store: Store, port: number) {
         mcp: { command: process.execPath, args: [MCP_ENTRY], env: { PLOTSMITH_DATA_DIR: store.root } },
       }),
     ],
+    ['POST', /^\/api\/workbook$/, (_m, b) => ({ sheets: workbook(Buffer.from(String(b.data ?? ''), 'base64')) })],
     ['GET', /^\/api\/projects$/, () => store.list()],
     [
       'POST',

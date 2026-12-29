@@ -26,19 +26,20 @@ export function ImportDialog({ onClose, onImport, initialText, initialName }: { 
   const [name, setName] = useState(initialName ?? '');
   const [header, setHeader] = useState<boolean | null>(null);
   const [error, setError] = useState('');
+  const [book, setBook] = useState<{ name: string; text: string }[]>([]);
   const fileRef = useRef<HTMLInputElement>(null);
   const parsed = useMemo(() => {
     if (!text.trim()) return null;
     try {
       setError('');
-      return parseTable(text, header === null ? {} : { header });
+      return parseTable(text, { ...(header === null ? {} : { header }), ...(book.length ? { delimiter: '\t' } : {}) });
     } catch (e) {
       setError(errText(e));
       return null;
     }
-  }, [text, header]);
+  }, [text, header, book]);
   const pick = async (f: File) => {
-    if (/\.(xlsx|xls|xlsm|numbers)$/i.test(f.name)) {
+    if (/\.numbers$/i.test(f.name)) {
       setError(t('xlsxNotSupported'));
       return;
     }
@@ -46,8 +47,22 @@ export function ImportDialog({ onClose, onImport, initialText, initialName }: { 
       setError(getLang() === 'zh' ? '文件超过 50 MB。' : 'The file is larger than 50 MB.');
       return;
     }
+    const base = f.name.replace(/\.[^.]+$/, '');
+    if (/\.(xlsx|xlsm|xls)$/i.test(f.name)) {
+      try {
+        const all = await api.workbook(f);
+        setBook(all);
+        setText(all[0].text);
+        setName(all.length > 1 ? all[0].name : base);
+        setError('');
+      } catch (e) {
+        setError(errText(e));
+      }
+      return;
+    }
+    setBook([]);
     setText(await readTextFile(f));
-    setName(f.name.replace(/\.[^.]+$/, ''));
+    setName(base);
   };
   return (
     <Modal
@@ -70,15 +85,31 @@ export function ImportDialog({ onClose, onImport, initialText, initialName }: { 
           <FileUp size={14} />
           {t('chooseFile')}
         </button>
-        <input ref={fileRef} type="file" hidden accept=".csv,.tsv,.txt,.dat,.tab,.xlsx,.xls" onChange={(e) => e.target.files?.[0] && pick(e.target.files[0])} />
+        <input ref={fileRef} type="file" hidden accept=".xlsx,.xlsm,.xls,.csv,.tsv,.txt,.dat,.tab" onChange={(e) => e.target.files?.[0] && pick(e.target.files[0])} />
         <span className="muted small">{t('importHint')}</span>
       </div>
+      {book.length > 1 && (
+        <Row label={t('worksheet')}>
+          <select
+            className="select"
+            value={book.find((x) => x.text === text)?.name}
+            onChange={(e) => {
+              const s = book.find((x) => x.name === e.target.value);
+              if (s) setText(s.text), setName(s.name), setHeader(null);
+            }}
+          >
+            {book.map((s) => (
+              <option key={s.name}>{s.name}</option>
+            ))}
+          </select>
+        </Row>
+      )}
       <textarea
         className="paste"
         placeholder={t('pasteHere')}
         value={text}
         spellCheck={false}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => (setBook([]), setText(e.target.value))}
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault();

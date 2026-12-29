@@ -61,5 +61,15 @@ export const api = {
   exportSheet: (id: string, sheetId: string) => req<Saved>('POST', `/api/projects/${id}/export-sheet`, { sheetId }),
   reveal: (path: string) => req<{ ok: true }>('POST', '/api/reveal', { path }),
   openDataFolder: () => req<{ ok: true }>('POST', '/api/open-data-folder', {}),
+  /** The worksheets of an Excel file as text */
+  workbook: async (f: File) => {
+    const data = await new Promise<string>((ok, no) => {
+      const r = new FileReader();
+      r.onload = () => ok(String(r.result).split(',')[1] ?? '');
+      r.onerror = () => no(r.error);
+      r.readAsDataURL(f);
+    });
+    return (await req<{ sheets: { name: string; text: string }[] }>('POST', '/api/workbook', { data })).sheets;
+  },
   selftest: (b: Record<string, unknown>) => req<{ ok: true }>('POST', '/api/selftest', b),
 };

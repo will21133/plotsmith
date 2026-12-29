@@ -25,6 +25,7 @@ import {
   type Project,
 } from '../core/model.ts';
 import { parseTable, sheetFromColumns, sheetFromTable } from '../core/table.ts';
+import { workbook } from '../app/xlsx.ts';
 import { DEFAULT_STYLE_ASPECTS, describeSheet, figureSpec, fitFromSpec, makeSeries, patchFigure, patchSeries, projectOutline, quickFigure, removeSheet, STYLE_ASPECTS, uniqueName, withStyle, type SeriesSpec, type StyleAspect } from '../core/ops.ts';
 import { fitModel, MODEL_INFO } from '../core/fit.ts';
 import { exampleProject } from '../core/examples.ts';
@@ -246,22 +247,25 @@ export function createMcpServer(store: Store): McpServer {
     {
       title: 'Import data',
       description:
-        'Add a sheet from a CSV, TSV or whitespace-separated text file (give an absolute path) or from text you pass directly. The delimiter, header row and units in headers like "Time (s)" are detected automatically.',
+        'Add a sheet from an Excel workbook (.xlsx), a CSV, TSV or whitespace-separated text file (give an absolute path) or from text you pass directly. The delimiter, header row and units in headers like "Time (s)" are detected automatically.',
       inputSchema: {
         project_id: pid,
-        path: z.string().optional().describe('Absolute path to a .csv, .tsv, .txt or .dat file'),
+        path: z.string().optional().describe('Absolute path to an Excel .xlsx, .csv, .tsv, .txt or .dat file'),
+        worksheet: z.string().optional().describe('For Excel: which worksheet (default: the first that is not empty)'),
         text: z.string().optional().describe('The table as text, if not reading a file'),
         sheet_name: z.string().optional().describe('Name for the new sheet (default: file name)'),
         has_header: z.boolean().optional().describe('Override header detection'),
       },
     },
-    wrap(({ project_id, path, text, sheet_name, has_header }: { project_id: string; path?: string; text?: string; sheet_name?: string; has_header?: boolean }) => {
+    wrap(({ project_id, path, worksheet, text, sheet_name, has_header }: { project_id: string; path?: string; worksheet?: string; text?: string; sheet_name?: string; has_header?: boolean }) => {
       let src = text;
+      let others: string[] = [];
       let name = sheet_name;
       if (path) {
         if (!isAbsolute(path) && !/^~[\\/]/.test(path)) throw new UserError(`Give an absolute path (for example /Users/me/data/${basename(path)}); "${path}" is relative and Plotsmith cannot tell which folder you mean.`);
         const p = path.startsWith('~') ? join(homedir(), path.slice(2)) : resolve(path);
-        if (!['.csv', '.tsv', '.txt', '.dat', '.tab'].includes(extname(p).toLowerCase())) throw new UserError('Only .csv, .tsv, .txt, .dat and .tab files can be imported. Save Excel sheets as CSV first.');
+        const excel = ['.xlsx', '.xlsm'].includes(extname(p).toLowerCase());
+        if (!excel && !['.csv', '.tsv', '.txt', '.dat', '.tab'].includes(extname(p).toLowerCase())) throw new UserError('Only .xlsx, .csv, .tsv, .txt, .dat and .tab files can be imported.');
         let st;
         try {
           st = statSync(p);
@@ -269,14 +273,21 @@ export function createMcpServer(store: Store): McpServer {
           throw new UserError(`File not found: ${p}`);
         }
         if (st.size > MAX_IMPORT) throw new UserError('The file is larger than 50 MB.');
-        src = readFileSync(p, 'utf8');
-        name ??= basename(p, extname(p));
+        if (excel) {
+          const all = workbook(readFileSync(p), worksheet);
+          if (all.length > 1) others = all.slice(1).map((x) => x.name);
+          src = all[0].text;
+          name ??= all.length > 1 || worksheet ? all[0].name : basename(p, extname(p));
+        } else {
+          src = readFileSync(p, 'utf8');
+          name ??= basename(p, extname(p));
+        }
       }
       if (src === undefined) throw new UserError('Give either path or text.');
       const t = parseTable(src, { header: has_header });
       return edit(project_id, (p) => {
         const sheet = sheetFromTable(uniqueName(p.sheets.map((s) => s.name), (name || 'Data').slice(0, 200)), t);
-        return { project: { ...p, sheets: [...p.sheets, sheet] }, result: { ...describeSheet(sheet), detected: { delimiter: DELIMITER_NAMES[t.delimiter] ?? t.delimiter, header: t.hasHeader } } };
+        return { project: { ...p, sheets: [...p.sheets, sheet] }, result: { ...describeSheet(sheet), detected: { delimiter: DELIMITER_NAMES[t.delimiter] ?? t.delimiter, header: t.hasHeader }, ...(others.length ? { other_worksheets: others } : {}) } };
       });
     }),
   );

@@ -6,7 +6,7 @@ import { errText, getLang, setLang, t, useLang } from './i18n.ts';
 import { Confirm, Menu, toast } from './ui.tsx';
 import { AIDialog, readTextFile } from './dialogs.tsx';
 import { parseTable, sheetFromTable } from '../../core/table.ts';
-import { emptyProject } from '../../core/model.ts';
+import { emptyProject, type Sheet } from '../../core/model.ts';
 import exampleEn from './images/example-en.png';
 import exampleZh from './images/example-zh.png';
 
@@ -39,21 +39,29 @@ export function Home({ onOpen }: { onOpen: (id: string) => void }) {
 
   const openFile = async (f: File) => {
     try {
+      const name = f.name.replace(/\.[^.]+$/, '');
+      const make = async (sheets: Sheet[]) => {
+        const p = emptyProject(name);
+        p.sheets.push(...sheets);
+        const r = await api.create({ lang: getLang(), name });
+        const got = await api.get(r.id);
+        await api.put(r.id, p, got.rev);
+        onOpen(r.id);
+      };
+      if (/\.(xlsx|xlsm|xls)$/i.test(f.name)) {
+        // Every worksheet with a table becomes a sheet
+        const all = await api.workbook(f);
+        return void (await make(all.map((s) => sheetFromTable(all.length > 1 ? s.name : name, parseTable(s.text, { delimiter: '\t' })))));
+      }
+      if (/\.numbers$/i.test(f.name)) throw new Error(t('xlsxNotSupported'));
       const text = await readTextFile(f);
       if (/\.plotsmith$/i.test(f.name) || text.trimStart().startsWith('{')) {
         const r = await api.importProject(text);
         onOpen(r.id);
         return;
       }
-      if (/\.(xlsx|xls|xlsm|numbers)$/i.test(f.name)) throw new Error(t('xlsxNotSupported'));
       // A data file: new project with one sheet
-      const name = f.name.replace(/\.[^.]+$/, '');
-      const p = emptyProject(name);
-      p.sheets.push(sheetFromTable(name, parseTable(text)));
-      const r = await api.create({ lang: getLang(), name });
-      const got = await api.get(r.id);
-      await api.put(r.id, p, got.rev);
-      onOpen(r.id);
+      await make([sheetFromTable(name, parseTable(text))]);
     } catch (e) {
       toast(errText(e), 'error');
     }
@@ -62,7 +70,15 @@ export function Home({ onOpen }: { onOpen: (id: string) => void }) {
   const fmt = (ms: number) => new Date(ms).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en', { dateStyle: 'medium', timeStyle: 'short' });
 
   return (
-    <div className="home">
+    <div
+      className="home"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault();
+        const f = e.dataTransfer.files[0];
+        if (f) void openFile(f);
+      }}
+    >
       <header className="home-bar">
         <span className="brand">
           <Logo /> Plotsmith
@@ -88,7 +104,7 @@ export function Home({ onOpen }: { onOpen: (id: string) => void }) {
             <FileUp size={14} />
             {t('openFile')}
           </button>
-          <input ref={file} type="file" hidden accept=".plotsmith,.json,.csv,.tsv,.txt,.dat" onChange={(e) => (e.target.files?.[0] && openFile(e.target.files[0]), (e.target.value = ''))} />
+          <input ref={file} type="file" hidden accept=".plotsmith,.json,.xlsx,.xlsm,.csv,.tsv,.txt,.dat" onChange={(e) => (e.target.files?.[0] && openFile(e.target.files[0]), (e.target.value = ''))} />
           <button type="button" className="btn" onClick={() => create(true)}>
             <BookOpen size={14} />
             {t('openExample')}
