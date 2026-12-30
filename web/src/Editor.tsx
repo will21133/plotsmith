@@ -15,6 +15,7 @@ import { FigureView, useScene } from './FigureView.tsx';
 import { Inspector } from './Inspector.tsx';
 import { SheetPanel } from './SheetPanel.tsx';
 import { AIDialog, ExportDialog, ImportDialog, savedToast } from './dialogs.tsx';
+import { DesktopLink, ONLINE } from './online.tsx';
 
 type Sel = { kind: 'sheet' | 'figure'; id: string } | null;
 
@@ -386,10 +387,10 @@ export function Editor({ id, onBack }: { id: string; onBack: () => void }) {
         </button>
         <span className="spacer" />
         <span className={`save-status ${status}`}>{status === 'saving' ? t('saving') : status === 'error' ? t('saveFailed') : t('saved')}</span>
-        <button type="button" className="tb-btn" onClick={() => setDialog({ kind: 'ai' })}>
+        {ONLINE ? <DesktopLink app="plotsmith" className="tb-btn" size={15} /> : (<button type="button" className="tb-btn" onClick={() => setDialog({ kind: 'ai' })}>
           <Plug size={15} />
           {t('connectAI')}
-        </button>
+        </button>)}
         <button type="button" className="tb-btn lang" onClick={() => setLang(getLang() === 'zh' ? 'en' : 'zh')} title={t('language')}>
           {lang === 'zh' ? 'EN' : '中文'}
         </button>

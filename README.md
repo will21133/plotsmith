@@ -2,7 +2,7 @@
 
 Open an Excel file, or paste a table, and get a figure you can put in a paper: error bars, fitted line, right size in millimetres, vector PDF. Free, for Mac and Windows.
 
-[**Download**](https://github.com/will21133/plotsmith/releases/latest) · [中文](docs/README.zh-CN.md)
+[**Use it in the browser**](https://will21133.github.io/plotsmith/online/) · [**Download**](https://github.com/will21133/plotsmith/releases/latest) · [中文](docs/README.zh-CN.md)
 
 ![Opening an Excel file with six measurements, making a scatter plot, adding a linear fit and exporting it](docs/images/demo.gif)
 
@@ -69,7 +69,7 @@ If you use Claude or another assistant that supports MCP, it can draw in Plotsmi
 
 **My labels are in Chinese, or need subscripts.** Both work. Write `H_2O`, `m^2` or `s^{-1}`.
 
-**Is it finished?** No, it is an early version (0.1). It does the kinds of figures above well. Tell me what stops you: [open an issue](https://github.com/will21133/plotsmith/issues).
+**Is it finished?** No, it is an early version. It does the kinds of figures above well. Tell me what stops you: [open an issue](https://github.com/will21133/plotsmith/issues).
 
 <details>
 <summary><b>Everything it can do, in detail</b></summary>

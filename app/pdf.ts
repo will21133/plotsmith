@@ -22,8 +22,8 @@ function candidates(family: FontFamily): Cand[] {
       : [[`${sup}/Arial.ttf`, 0], [wf('arial.ttf'), 0], ['/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf', 0], ['/usr/share/fonts/liberation/LiberationSans-Regular.ttf', 0]];
   const cjk: Cand[] =
     family === 'serif'
-      ? [[`${sup}/Songti.ttc`, 0], [wf('simsun.ttc'), 0], [`${mac}/STHeiti Light.ttc`, 0], [wf('msyh.ttc'), 0]]
-      : [[`${mac}/STHeiti Light.ttc`, 0], [wf('msyh.ttc'), 0], [wf('msyh.ttf'), 0], [wf('simhei.ttf'), 0], [`${sup}/Songti.ttc`, 0]];
+      ? [[`${sup}/Songti.ttc`, 0], [wf('simsun.ttc'), 0], [`${mac}/STHeiti Light.ttc`, 0], [wf('msyh.ttc'), 0], ['/usr/share/fonts/truetype/wqy/wqy-microhei.ttc', 0]]
+      : [[`${mac}/STHeiti Light.ttc`, 0], [wf('msyh.ttc'), 0], [wf('msyh.ttf'), 0], [wf('simhei.ttf'), 0], [`${sup}/Songti.ttc`, 0], ['/usr/share/fonts/truetype/wqy/wqy-microhei.ttc', 0]];
   const extra: Cand[] = [[`${sup}/Arial Unicode.ttf`, 0], [wf('seguisym.ttf'), 0], [wf('YuGothR.ttc'), 0], [wf('malgun.ttf'), 0], [`${mac}/AppleSDGothicNeo.ttc`, 0]];
   return [...latin, ...cjk, ...extra];
 }

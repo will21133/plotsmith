@@ -2,7 +2,7 @@
 
 打开 Excel 文件，或者粘贴一张表，就能得到可以放进论文的图：误差棒、拟合线、毫米尺寸、矢量 PDF。免费，Mac 和 Windows 都能用。
 
-[**下载**](https://github.com/will21133/plotsmith/releases/latest) · [English](../README.md)
+[**在线使用**](https://will21133.github.io/plotsmith/online/?lang=zh) · [**下载**](https://github.com/will21133/plotsmith/releases/latest) · [English](../README.md)
 
 ![打开有六组测量数据的 Excel 文件，画散点图，加线性拟合，导出](images/demo-zh.gif)
 
@@ -55,7 +55,7 @@
 
 **中文标签、上下标可以吗？** 可以。上下标写成 `H_2O`、`m^2`、`s^{-1}`。
 
-**做完了吗？** 没有，现在是早期版本（0.1），上面那几种图能画好。哪里卡住了，欢迎[提 issue](https://github.com/will21133/plotsmith/issues)，中文就行。
+**做完了吗？** 没有，现在是早期版本，上面那几种图能画好。哪里卡住了，欢迎[提 issue](https://github.com/will21133/plotsmith/issues)，中文就行。
 
 <details>
 <summary><b>完整功能清单</b></summary>
