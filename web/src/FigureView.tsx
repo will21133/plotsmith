@@ -52,7 +52,7 @@ export function FigureView({ figure, scene, onPick }: { figure: Figure; scene: S
               ))}
           </svg>
         </div>
-        {figure.series.length === 0 && !figure.panels && <div className="canvas-note">{t('emptyFigure')}</div>}
+        {figure.series.length === 0 && !figure.panels && !figure.heatmap && <div className="canvas-note">{t('emptyFigure')}</div>}
       </div>
       <footer className="figure-foot">
         <span className="muted">

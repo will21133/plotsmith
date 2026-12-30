@@ -1,9 +1,9 @@
 // Project editor: sidebar, data grid or figure, property panel. Autosaves and picks up
 // changes made by an AI assistant through MCP.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, Download, FileUp, MoreHorizontal, Plus, Redo2, Table2, Undo2, ChartScatter, LayoutGrid, Plug } from 'lucide-react';
+import { ChevronLeft, Download, FileUp, MoreHorizontal, Plus, Redo2, Table2, Undo2, ChartScatter, Grid3x3, LayoutGrid, Plug } from 'lucide-react';
 import { figureSchema, newId, SERIES_KINDS, type Figure, type Project, type SeriesKind, type Sheet } from '../../core/model.ts';
-import { quickFigure, removeColumn, removeSheet, uniqueName, withStyle } from '../../core/ops.ts';
+import { quickFigure, quickHeatmap, removeColumn, removeSheet, uniqueName, withStyle } from '../../core/ops.ts';
 import { figureSize, members } from '../../core/panels.ts';
 import { sheetFromTable } from '../../core/table.ts';
 import type { Region } from '../../core/scene.ts';
@@ -221,19 +221,20 @@ export function Editor({ id, onBack }: { id: string; onBack: () => void }) {
     setSel({ kind: 'sheet', id: s.id });
   };
 
-  const plot = (kind: SeriesKind, from?: Sheet) => {
+  const plot = (kind: SeriesKind | 'heatmap' | 'corrmap', from?: Sheet) => {
     if (!project) return;
-    const s = from ?? sheet ?? project.sheets.find((x) => x.id === figure?.series[0]?.sheetId) ?? project.sheets[0];
+    const s = from ?? sheet ?? project.sheets.find((x) => x.id === (figure?.heatmap?.sheetId ?? figure?.series[0]?.sheetId)) ?? project.sheets[0];
     if (!s) {
       setDialog({ kind: 'import' });
       return;
     }
     try {
-      let f = quickFigure(project, s, kind, cols[s.id] ?? []);
+      const heat = kind === 'heatmap' || kind === 'corrmap';
+      let f = heat ? quickHeatmap(project, s, kind === 'heatmap' ? 'values' : 'correlation', cols[s.id] ?? []) : quickFigure(project, s, kind, cols[s.id] ?? []);
       // New figures take the look of the figure you were working on
       const single = project.figures.filter((x) => !x.panels);
       const styleFrom = figure && !figure.panels ? figure : single[single.length - 1];
-      if (styleFrom) f = withStyle(f, styleFrom);
+      if (styleFrom) f = withStyle(f, styleFrom, heat ? ['fonts', 'lines'] : undefined);
       update((p) => ({ ...p, figures: [...p.figures, f] }));
       setSel({ kind: 'figure', id: f.id });
     } catch (e) {
@@ -343,7 +344,7 @@ export function Editor({ id, onBack }: { id: string; onBack: () => void }) {
   const sortedSheets = project?.sheets ?? [];
   const canUndo = ref.current.past.length > 0;
   const canRedo = ref.current.future.length > 0;
-  const kindItems = useMemo(() => SERIES_KINDS.map((k) => ({ label: t(k), run: () => plot(k) })), [lang, project, sheet, figure, cols]);
+  const kindItems = useMemo(() => [...SERIES_KINDS, 'heatmap' as const, 'corrmap' as const].map((k) => ({ label: t(k), run: () => plot(k) })), [lang, project, sheet, figure, cols]);
 
   if (!project)
     return (
@@ -381,7 +382,7 @@ export function Editor({ id, onBack }: { id: string; onBack: () => void }) {
           )}
           items={kindItems}
         />
-        <button type="button" className="tb-btn" disabled={!figure || (figure.panels ? !members(project, figure).length : figure.series.length === 0)} onClick={() => setDialog({ kind: 'export' })}>
+        <button type="button" className="tb-btn" disabled={!figure || (figure.panels ? !members(project, figure).length : !figure.heatmap && figure.series.length === 0)} onClick={() => setDialog({ kind: 'export' })}>
           <Download size={15} />
           {t('export')}
         </button>
@@ -426,7 +427,7 @@ export function Editor({ id, onBack }: { id: string; onBack: () => void }) {
                   label: t('delete'),
                   danger: true,
                   run: () => {
-                    const affected = project.figures.filter((f) => f.series.some((x) => x.sheetId === s.id)).map((f) => `“${f.name}”`);
+                    const affected = project.figures.filter((f) => f.heatmap?.sheetId === s.id || f.series.some((x) => x.sheetId === s.id)).map((f) => `“${f.name}”`);
                     setDialog({ kind: 'confirm', title: t('deleteSheetQ', { name: s.name }), body: affected.length ? t('deleteSheetBody', { names: affected.join(', ') }) : undefined, run: () => update((p) => removeSheet(p, s.id)) });
                   },
                 },
@@ -447,7 +448,7 @@ export function Editor({ id, onBack }: { id: string; onBack: () => void }) {
           {project.figures.map((f) => (
             <SideItem
               key={f.id}
-              icon={f.panels ? <LayoutGrid size={14} /> : <ChartScatter size={14} />}
+              icon={f.panels ? <LayoutGrid size={14} /> : f.heatmap ? <Grid3x3 size={14} /> : <ChartScatter size={14} />}
               name={f.name}
               active={sel?.kind === 'figure' && sel.id === f.id}
               onClick={() => setSel({ kind: 'figure', id: f.id })}

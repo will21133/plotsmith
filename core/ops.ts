@@ -80,6 +80,8 @@ export function figureSpec(p: Project, ref: string) {
     title: f.title,
     width_mm: figureSize(p, f)[0],
     height_mm: figureSize(p, f)[1],
+    ...(f.heatmap ? { heatmap: heatmapInfo(p, f) } : {}),
+    ...(f.heatmap ? { heatmap: heatmapInfo(p, f) } : {}),
     ...(f.panels ? { page_of: members(p, f).map((x) => x.name), columns: f.panels.columns, labels: f.panels.labels } : {}),
     font_family: f.fontFamily,
     font_size: f.fontSize,
@@ -103,6 +105,7 @@ export function figureSpec(p: Project, ref: string) {
         y: col(s.y),
         y_error: col(s.yErr),
         x_error: col(s.xErr),
+        ...(s.split ? { split: col(s.split) } : {}),
         label: s.label,
         color: s.color,
         marker: s.marker,
@@ -147,6 +150,7 @@ export interface SeriesSpec {
   y: string;
   y_error?: string | null;
   x_error?: string | null;
+  split?: string | null;
   label?: string;
   color?: string | null;
   marker?: Series['marker'];
@@ -174,6 +178,7 @@ export function makeSeries(sheet: Sheet, spec: SeriesSpec): Series {
     y: y.id,
     yErr: col(spec.y_error),
     xErr: col(spec.x_error),
+    split: col(spec.split),
     label: spec.label ?? '',
     color: spec.color ?? null,
     marker: spec.marker ?? (spec.kind === 'line' ? 'none' : 'circle'),
@@ -202,6 +207,7 @@ export function quickFigure(p: Project, sheet: Sheet, kind: SeriesKind, columnId
     return /^(sd|se|sem|std|stdev|err|error|±|uncertainty|ci)\b/i.test(t) || /\b(sd|se|sem|error)$/i.test(t) || /^(误差|标准差|标准误|不确定度|偏差|±)|(误差|标准差|标准误|不确定度)$/.test(t);
   };
   let x: string | null = null;
+  let split: string | null = null;
   let rest = cols;
   if (kind === 'means' || kind === 'box') {
     rest = cols.filter((c) => !isTextColumn(c) && !isErr(c.name));
@@ -210,6 +216,9 @@ export function quickFigure(p: Project, sheet: Sheet, kind: SeriesKind, columnId
     if (cat && rest.length) {
       x = cat.id;
       rest = rest.slice(0, 1);
+      // A second such column with a few names: two factors, drawn side by side
+      const levels = (c: (typeof cols)[number]) => new Set(c.values.filter((v) => v !== null && v !== '')).size;
+      split = cols.find((c) => c !== cat && isTextColumn(c) && levels(c) >= 2 && levels(c) <= 8 && levels(c) * levels(cat) * 2 <= rest[0].values.filter((v) => num(v) !== null).length)?.id ?? null;
     }
   } else if (kind === 'histogram') {
     rest = cols.filter((c) => !isTextColumn(c) && !isErr(c.name));
@@ -241,7 +250,7 @@ export function quickFigure(p: Project, sheet: Sheet, kind: SeriesKind, columnId
     if (kind !== 'histogram' && kind !== 'box' && kind !== 'means' && isErr(c.name) && (series.length || used.has(c.id))) continue;
     const err = kind !== 'histogram' && kind !== 'box' && kind !== 'means' ? errorFor(c, i) : null;
     if (err) used.add(err.id);
-    const spec: SeriesSpec = { kind, x, y: c.id, y_error: err?.id ?? null };
+    const spec: SeriesSpec = { kind, x, y: c.id, y_error: err?.id ?? null, split };
     if (kind === 'scatter' || kind === 'linesymbol') spec.marker = markers[series.length % markers.length];
     series.push(makeSeries(sheet, spec));
   }
@@ -286,7 +295,7 @@ export function removeSheet(p: Project, sheetRef: string): Project {
   return {
     ...p,
     sheets: p.sheets.filter((x) => x.id !== s.id),
-    figures: p.figures.map((f) => ({ ...f, series: f.series.filter((x) => x.sheetId !== s.id) })),
+    figures: p.figures.filter((f) => f.heatmap?.sheetId !== s.id).map((f) => ({ ...f, series: f.series.filter((x) => x.sheetId !== s.id) })),
   };
 }
 
@@ -297,10 +306,11 @@ export function removeColumn(p: Project, sheetId: string, colId: string): Projec
     sheets: p.sheets.map((s) => (s.id === sheetId ? { ...s, columns: s.columns.filter((c) => c.id !== colId) } : s)),
     figures: p.figures.map((f) => ({
       ...f,
+      ...(f.heatmap?.sheetId === sheetId ? { heatmap: { ...f.heatmap, columns: f.heatmap.columns.filter((c) => c !== colId), rowNames: f.heatmap.rowNames === colId ? null : f.heatmap.rowNames } } : {}),
       series: f.series
         .filter((x) => !(x.sheetId === sheetId && x.y === colId))
         .map((x) =>
-          x.sheetId !== sheetId ? x : { ...x, x: x.x === colId ? null : x.x, yErr: x.yErr === colId ? null : x.yErr, xErr: x.xErr === colId ? null : x.xErr },
+          x.sheetId !== sheetId ? x : { ...x, x: x.x === colId ? null : x.x, yErr: x.yErr === colId ? null : x.yErr, xErr: x.xErr === colId ? null : x.xErr, split: x.split === colId ? null : x.split },
         ),
     })),
   };
@@ -345,8 +355,34 @@ export function projectOutline(p: Project) {
   return {
     name: p.name,
     sheets: p.sheets.map((s) => ({ id: s.id, name: s.name, rows: rowCount(s), columns: s.columns.map((c) => columnHeader(c)) })),
-    figures: p.figures.map((f) => ({ id: f.id, name: f.name, size_mm: figureSize(p, f), ...(f.panels ? { page_of: members(p, f).map((x) => x.name) } : {}), series: f.series.map((s) => `${s.kind}: ${s.label || describeCol(p, s)}`) })),
+    figures: p.figures.map((f) => ({ id: f.id, name: f.name, size_mm: figureSize(p, f), ...(f.panels ? { page_of: members(p, f).map((x) => x.name) } : {}), ...(f.heatmap ? { heatmap: heatmapInfo(p, f) } : {}), series: f.series.map((s) => `${s.kind}: ${s.label || describeCol(p, s)}`) })),
   };
+}
+
+/** A heat map in the words of the MCP inputs */
+export function heatmapInfo(p: Project, f: Figure) {
+  const h = f.heatmap!;
+  const sheet = p.sheets.find((x) => x.id === h.sheetId);
+  const col = (id: string) => sheet?.columns.find((c) => c.id === id)?.name ?? id;
+  return { sheet: sheet?.name, columns: h.columns.map(col), row_names: h.rowNames && col(h.rowNames), mode: h.mode, ...(h.mode === 'correlation' ? { method: h.method, half: h.half, stars: h.stars } : {}), numbers: h.numbers, colors: h.colors, min: h.min, max: h.max, label: h.label };
+}
+
+/** A heat map of the chosen columns, or of all columns with numbers */
+export function quickHeatmap(p: Project, sheet: Sheet, mode: 'values' | 'correlation', columnIds: string[], name?: string): Figure {
+  const cols = (columnIds.length ? columnIds : sheet.columns.map((c) => c.id)).map((id) => findColumn(sheet, id));
+  const numeric = cols.filter((c) => !isTextColumn(c) && c.values.some((v) => num(v) !== null)).slice(0, 200);
+  if (numeric.length < (mode === 'correlation' ? 2 : 1)) throw new UserError('Choose at least two columns with numbers.', '请至少选择两列数值。');
+  // Names of the rows: the first text column, also when it was not selected
+  const names = cols.find(isTextColumn) ?? sheet.columns.find(isTextColumn);
+  const side = Math.min(150, Math.max(70, 28 + numeric.length * 11));
+  const rows = mode === 'correlation' ? numeric.length : rowCount(sheet);
+  return figureSchema.parse({
+    id: newId('fig'),
+    name: name ?? uniqueName(p.figures.map((f) => f.name), sheet.name),
+    width: side,
+    height: mode === 'correlation' ? Math.max(55, side - 14) : Math.min(200, Math.max(45, 20 + rows * 6)),
+    heatmap: { sheetId: sheet.id, columns: numeric.map((c) => c.id), rowNames: mode === 'values' ? names?.id ?? null : null, mode, numbers: numeric.length <= 12 && rows <= 25 },
+  });
 }
 
 function describeCol(p: Project, s: Series) {

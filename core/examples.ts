@@ -1,7 +1,7 @@
 // A small example project that shows each kind of figure.
 import { emptyProject, newId, type Figure, type Project, type Series } from './model.ts';
 import { sheetFromColumns } from './table.ts';
-import { figureSchema, fitSchema, seriesSchema } from './model.ts';
+import { figureSchema, fitSchema, heatmapSchema, seriesSchema } from './model.ts';
 
 /** Deterministic pseudo-random numbers so the example is the same every time. */
 function rng(seed: number) {
@@ -114,5 +114,25 @@ export function exampleProject(lang: 'en' | 'zh' = 'en'): Project {
       series: [series({ kind: 'box', sheetId: meas.id, y: mC }), series({ kind: 'box', sheetId: meas.id, y: mM })],
     }),
   );
+
+  // 5. Two factors: strength of a glued joint for two glues at three curing temperatures
+  const temps = ['20 °C', '60 °C', '100 °C'];
+  const glues = zh ? ['环氧胶', '丙烯酸胶'] : ['Epoxy', 'Acrylic'];
+  const rows = temps.flatMap((t0, i) => glues.flatMap((g, j) => Array.from({ length: 6 }, () => ({ t0, g, v: round(14 + i * (j ? 0.6 : 3.4) + j * 2.2 + gauss(r) * 1.1, 1) }))));
+  const glue = sheetFromColumns(zh ? '胶接' : 'Joints', [
+    { name: zh ? '固化温度' : 'Curing temperature', values: rows.map((q) => q.t0) },
+    { name: zh ? '胶水' : 'Glue', values: rows.map((q) => q.g) },
+    { name: zh ? '剪切强度' : 'Shear strength', unit: 'MPa', values: rows.map((q) => q.v) },
+  ]);
+  p.sheets.push(glue);
+  const [gT, gG, gV] = glue.columns.map((c) => c.id);
+  p.figures.push(figure({ name: zh ? '双因素比较' : 'Two factors', compare: { test: 'twoway', show: 'stars', which: 'significant' }, series: [series({ kind: 'means', sheetId: glue.id, x: gT, y: gV, split: gG, points: true })] }));
+
+  // 6. Correlations between the marks of 60 students in five subjects
+  const subjects = zh ? ['数学', '物理', '化学', '语文', '历史'] : ['Maths', 'Physics', 'Chemistry', 'Literature', 'History'];
+  const marks = Array.from({ length: 60 }, () => { const [sci, hum] = [gauss(r), gauss(r)]; return [[0.9, 0.1], [0.8, 0], [0.6, 0.2], [0.1, 0.85], [0, 0.7]].map(([a0, b0]) => Math.max(20, Math.min(100, Math.round(72 + 10 * (a0 * sci + b0 * hum + 0.55 * gauss(r)))))); });
+  const grades = sheetFromColumns(zh ? '成绩' : 'Marks', subjects.map((name, i) => ({ name, values: marks.map((m) => m[i]) })));
+  p.sheets.push(grades);
+  p.figures.push(figure({ name: zh ? '相关系数热图' : 'Correlation map', width: 85, height: 65, heatmap: heatmapSchema.parse({ sheetId: grades.id, columns: grades.columns.map((c) => c.id), mode: 'correlation', half: true }) }));
   return p;
 }

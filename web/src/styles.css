@@ -1253,3 +1253,14 @@ a {
   padding: 16px 24px 20px;
   text-align: center;
 }
+
+.heat-columns {
+  max-height: 220px;
+  overflow: auto;
+}
+.fit-table.anova {
+  margin-bottom: 8px;
+}
+.fit-table td:not(:first-child) {
+  white-space: nowrap;
+}

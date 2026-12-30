@@ -4,6 +4,7 @@ import { categoryScale, makeScale, type AxisScale } from './scale.ts';
 import { layoutText, textWidth, type FontFamily } from './text.ts';
 import { boxStats, histogram, maxOf, minOf, quantile, type BoxStats } from './stats.ts';
 import { renderPanels } from './panels.ts';
+import { renderHeatmap } from './heatmap.ts';
 import { compareGroups, mean, pText, spread, stars, type Comparison } from './compare.ts';
 import { evalModel, fitModel, MODEL_INFO as MODEL_NAMES, type FitResult } from './fit.ts';
 import { MM, type PathCmd, type Prim, type Region, type Scene } from './scene.ts';
@@ -60,6 +61,8 @@ interface Resolved {
   s: Series;
   color: string;
   label: string;
+  /** Second factor: which of the bars side by side */
+  part: string | null;
   sheet: Sheet | null;
   xCol: Column | null;
   yCol: Column | null;
@@ -90,6 +93,10 @@ export const isGrouped = (k: Series['kind']) => k === 'box' || k === 'means';
 
 function resolveSeries(p: Project, f: Figure, warn: (en: string, zh: string) => void): Resolved[] {
   const colors = paletteColors(f.palette, Math.max(1, f.series.length));
+  // Several columns over the same groups stand side by side too
+  const isText = (s: Series, id: string | null) => { const c = id ? p.sheets.find((x) => x.id === s.sheetId)?.columns.find((q) => q.id === id) : null; return !!c && isTextColumn(c); };
+  const over = f.series.filter((s) => isGrouped(s.kind) && isText(s, s.x));
+  const side = over.length > 1;
   return f.series.flatMap((s, i) => {
     const sheet = p.sheets.find((x) => x.id === s.sheetId) ?? null;
     const col = (id: string | null) => (id && sheet ? (sheet.columns.find((c) => c.id === id) ?? null) : null);
@@ -98,7 +105,7 @@ function resolveSeries(p: Project, f: Figure, warn: (en: string, zh: string) => 
     const yErr = col(s.yErr);
     const xErr = col(s.xErr);
     const label = s.label || (yCol ? literal(yCol.name) : `Series ${i + 1}`);
-    const r: Resolved = { s, color: s.color ?? colors[i], label, sheet, xCol, yCol, pts: [], cats: [] };
+    const r: Resolved = { s, color: s.color ?? colors[i], label, part: null, sheet, xCol, yCol, pts: [], cats: [] };
     if (!sheet || !yCol) {
       warn(`Series "${label}" has no data column.`, `数据系列“${label}”没有数据列。`);
       return r;
@@ -130,6 +137,16 @@ function resolveSeries(p: Project, f: Figure, warn: (en: string, zh: string) => 
     if (!textX) return finish(r);
     // One column of values and one that names the group: every group gets its own bar or box
     const names = [...new Set(r.cats)];
+    const splitCol = col(s.split);
+    if (splitCol && splitCol !== xCol) {
+      const cell = r.pts.map((q) => { const v = splitCol.values[q.row]; return v === null || v === undefined || v === '' ? null : String(v); });
+      const parts = [...new Set(cell)].filter((x): x is string => x !== null);
+      const lost = cell.filter((x) => x === null).length;
+      if (lost) warn(`${lost} row${lost > 1 ? 's' : ''} without a value in “${splitCol.name}” left out.`, `有 ${lost} 行的“${splitCol.name}”是空的，没有画出来。`);
+      const tint = paletteColors(f.palette, Math.max(1, parts.length));
+      return names.flatMap((n) => parts.map((b, k) => finish({ ...r, label: literal(n!), part: side ? `${label}, ${literal(b)}` : literal(b), color: tint[k], pts: r.pts.filter((_, j) => r.cats[j] === n && cell[j] === b), cats: [] })));
+    }
+    if (side) return names.map((n) => finish({ ...r, label: literal(n!), part: label, pts: r.pts.filter((_, j) => r.cats[j] === n), cats: [] }));
     const own = s.color || f.series.length > 1 ? null : paletteColors(f.palette, names.length);
     return names.map((n, k) => finish({ ...r, label: literal(n!), color: own ? own[k] : r.color, pts: r.pts.filter((_, j) => r.cats[j] === n), cats: [] }));
   });
@@ -139,6 +156,7 @@ function resolveSeries(p: Project, f: Figure, warn: (en: string, zh: string) => 
 
 export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): Scene {
   if (f.panels) return renderPanels(p, f, (x) => renderFigure(p, x, { lang: opts.lang }));
+  if (f.heatmap) return renderHeatmap(p, f, opts.lang);
   // Automatic text ("Count", "fit") follows the figure's own language, not the interface's
   const texts = [f.title, f.x.label, f.y.label, ...f.series.map((s) => s.label)];
   for (const s of f.series) {
@@ -182,6 +200,12 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
       });
     }
   }
+
+  // ---- Groups side by side ----
+  const partsAll = [...new Set(series.filter((r) => r.part !== null).map((r) => r.part!))];
+  const nParts = Math.max(1, partsAll.length);
+  /** Place of a group from left to right, counting every bar of every category */
+  const slotOf = (r: Resolved) => categories.indexOf(r.label) * nParts + (r.part === null ? 0 : partsAll.indexOf(r.part));
 
   // ---- Fits ----
   const fits: Scene['fits'] = [];
@@ -319,11 +343,11 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
   // ---- Test between groups ----
   const grouped = series.filter((r) => isGrouped(r.s.kind) && r.pts.length);
   const comparison: Comparison | null = f.compare
-    ? compareGroups(grouped.map((r) => ({ name: r.label.replace(/\\/g, ''), values: r.pts.map((q) => q.y), rows: r.pts.map((q) => q.row), sheet: r.s.sheetId })), f.compare.test, f.compare.which === 'first')
+    ? compareGroups(grouped.map((r) => ({ name: groupName(r), values: r.pts.map((q) => q.y), rows: r.pts.map((q) => q.row), sheet: r.s.sheetId, ...(r.part !== null ? { cell: { a: r.label, b: r.part } } : {}) })), f.compare.test, f.compare.which === 'first')
     : null;
   for (const w of comparison?.problems ?? []) warn(w.en, w.zh);
   const bracketH = fs * 1.45;
-  const shown = (comparison?.pairs ?? []).filter((q) => f.compare!.which === 'all' || f.compare!.which === 'first' || q.p < 0.05).map((q) => ({ ...q, i: categories.indexOf(grouped[q.a].label), j: categories.indexOf(grouped[q.b].label) }));
+  const shown = (comparison?.pairs ?? []).filter((q) => f.compare!.which === 'all' || f.compare!.which === 'first' || q.p < 0.05).map((q) => ({ ...q, i: slotOf(grouped[q.a]), j: slotOf(grouped[q.b]) }));
   shown.sort((p1, p2) => Math.abs(p1.j - p1.i) - Math.abs(p2.j - p2.i) || p1.i - p2.i);
   /** Heights of the brackets above their groups, the lowest first; tops are pixels from the upper edge of the plot */
   const place = (tops: number[]) => {
@@ -335,7 +359,7 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
       return y;
     });
   };
-  const peak = categories.map((c) => Math.max(-Infinity, ...grouped.filter((r) => r.label === c).flatMap((r) => [...(r.s.points || r.box ? r.pts.map((q) => q.y) : []), ...(r.mean ? [r.mean.m, r.mean.m + (r.mean.e ?? 0)] : [])])));
+  const peak = Array.from({ length: categories.length * nParts }, (_, k) => Math.max(-Infinity, ...grouped.filter((r) => slotOf(r) === k).flatMap((r) => [...(r.s.points || r.box ? r.pts.map((q) => q.y) : []), ...(r.mean ? [r.mean.m, r.mean.m + (r.mean.e ?? 0)] : [])])));
   if (shown.length && Number.isFinite(ymin)) {
     // As much room above the data as the brackets need
     const from = yLog ? Math.log10(ymin) : includeZero ? Math.min(0, ymin) : ymin;
@@ -387,7 +411,7 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
   const edge = fs * 0.5;
   const titleH = f.title ? fs * 1.15 * 1.5 : 0;
 
-  const legendEntries = buildLegend(series, f, lang);
+  const legendEntries = [...buildLegend(series, f, lang), ...partsAll.map((b): LegendEntry => { const r = series.find((x) => x.part === b)!; return { label: b, color: r.color, kind: r.s.kind, line: false, marker: null, markerSize: 0, lineWidth: r.s.lineWidth, filled: true }; })];
   const showLegend = f.legend !== 'none' && legendEntries.length > 0 && (legendEntries.length > 1 || series.some((r) => r.s.label) || legendEntries.some((e) => e.fit));
   // Long labels, such as fit equations with uncertainties, wrap at their commas; the text only shrinks a little
   const aboveMode = f.legend === 'outside-top' || !!opts.legendAbove;
@@ -470,6 +494,9 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
   const Y = (v: number) => py + ph - ys.norm(v) * ph;
   const okX = (v: number) => Number.isFinite(v) && (!xLog || v > 0);
   const okY = (v: number) => Number.isFinite(v) && (!yLog || v > 0);
+  /** Middle and half width of a bar or box in points */
+  const slotX = (k: number) => { const room = pw / Math.max(1, categories.length); return nParts === 1 ? X(k + 1) : px + room * (Math.floor(k / nParts) + 0.1 + (0.8 * ((k % nParts) + 0.5)) / nParts); };
+  const slotHalf = (alone: number) => ((nParts === 1 ? alone : (0.8 / nParts) * (alone > 0.55 ? 0.92 : 0.8)) * pw) / Math.max(1, categories.length) / 2;
   const baseY = yLog ? py + ph : Y(Math.max(ys.min, Math.min(ys.max, 0)));
 
   // What reaches down to 0 or below begins at the frame of a log axis
@@ -520,8 +547,8 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
       case 'means': {
         const g = r.mean;
         if (!g || !okY(g.m)) break;
-        const half = (0.6 * pw) / Math.max(1, categories.length) / 2;
-        const cx = X(categories.indexOf(r.label) + 1);
+        const half = slotHalf(0.6);
+        const cx = slotX(slotOf(r));
         const yv = Y(g.m);
         items.push(rect(cx - half, Math.min(yv, baseY), 2 * half, Math.abs(baseY - yv), c, INK, Math.min(lw, 0.6), s.points ? 0.55 : 1));
         if (g.e !== null) items.push(...errorBar(cx, g.m, g.e, Y, okY, half * 0.4, INK, Math.max(0.5, lw * 0.75), 'v'));
@@ -532,9 +559,8 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
       case 'box': {
         const b = r.box;
         if (!b || !r.pts.some((q) => okY(q.y))) break;
-        const i = categories.indexOf(r.label) + 1;
-        const half = (0.5 * pw) / Math.max(1, categories.length) / 2;
-        const cx = X(i);
+        const half = slotHalf(0.5);
+        const cx = slotX(slotOf(r));
         const yq1 = Y0(b.q1);
         const yq3 = Y0(b.q3);
         if (okY(b.q3)) {
@@ -597,7 +623,7 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
         }
       }
     }
-    mark(`series ${r.label.replace(/\\/g, '')}`);
+    mark(`series ${groupName(r)}`);
     if (r.fit) {
       const pts: [number, number][] = [];
       for (const [x] of fitSamples(r, xLog, 240)) {
@@ -618,8 +644,8 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
       const [i, j] = [Math.min(b.i, b.j), Math.max(b.i, b.j)];
       const yb = ys2[k];
       if (yb - bracketH * 0.7 < 0) hidden = true;
-      const inset = Math.min(fs * 0.25, (0.08 * pw) / categories.length);
-      const [xa, xb] = [X(i + 1) + inset, X(j + 1) - inset];
+      const inset = Math.min(fs * 0.25, (0.08 * pw) / categories.length / nParts);
+      const [xa, xb] = [slotX(i) + inset, slotX(j) - inset];
       items.push(line([[xa, yb + fs * 0.25], [xa, yb], [xb, yb], [xb, yb + fs * 0.25]], INK, aw, false));
       const star = f.compare.show === 'stars' && b.p < 0.05;
       const label = f.compare.show === 'stars' ? stars(b.p) : pText(b.p);
@@ -716,7 +742,7 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
       let pos: string = f.legend;
       if (f.legend === 'auto') {
         // Like matplotlib's "best": the corner that covers the least data
-        const shapes = items.filter((it) => it.t !== 'text' && it.clip);
+        const shapes = items.filter((it) => it.t !== 'text' && (it.clip || (partsAll.length > 0 && (it.group === 'test' || it.group?.startsWith('series')))));
         let best = Infinity;
         for (const cand of ['top-right', 'top-left', 'bottom-right', 'bottom-left']) {
           const c = place(cand);
@@ -731,7 +757,7 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
       }
       ({ x: lx, y: ly } = place(pos));
       if (f.legend !== 'auto') {
-        const shapes = items.filter((it) => it.t !== 'text' && it.clip);
+        const shapes = items.filter((it) => it.t !== 'text' && (it.clip || (partsAll.length > 0 && (it.group === 'test' || it.group?.startsWith('series')))));
         if (coverage(shapes, { x: lx, y: ly, w: legendW, h: legendH }) >= 3)
           warn('The legend covers some data; choose another corner, "auto", or put it outside the plot.', '图例挡住了部分数据；可以换个角落、选“自动”，或放到图外。');
       }
@@ -749,7 +775,7 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
       const cy = fl ? ly + legendRowH * (fl.row + 0.5) : ly + legendRowH * (rowAt + 0.5);
       rowAt += e.lines!.length;
       const sx = fl ? Math.max(edge * 0.5, px + (pw - rowWidth(fl.row)) / 2) + fl.x : lx;
-      if (e.kind === 'bar' || e.kind === 'histogram' || e.kind === 'box') {
+      if (e.kind === 'bar' || e.kind === 'histogram' || isGrouped(e.kind)) {
         items.push(rect(sx + legendSym * 0.2, cy - legendFs * 0.35, legendSym * 0.6, legendFs * 0.7, e.color, e.kind === 'box' ? e.color : INK, 0.5, e.kind === 'box' ? 0.25 : 1, false));
       } else {
         if (e.line) items.push({ ...line([[sx, cy], [sx + legendSym, cy]], e.color, e.lineWidth, false), dash: e.dash, cap: 'butt' });
@@ -762,9 +788,9 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
 
   mark('legend');
   if (empty && series.length) warn('No numeric data to plot.', '没有可以作图的数值。');
-  return { width: W, height: H, clip: { x: px, y: py, w: pw, h: ph }, items, regions, warnings, fits, comparison, groups: grouped.map((r) => {
+  return { width: W, height: H, clip: { x: px, y: py, w: pw, h: ph }, items, regions, warnings, fits, comparison, ...(partsAll.length ? { factors: [first?.xCol?.name ?? '', series.find((r) => r.part !== null && r.s.split)?.sheet?.columns.find((c) => c.id === series.find((r) => r.part !== null && r.s.split)!.s.split)?.name ?? ''] as [string, string] } : {}), groups: grouped.map((r) => {
     const v = r.pts.map((q) => q.y);
-    return { name: r.label.replace(/\\/g, ''), n: v.length, mean: mean(v), sd: spread(v, 'sd'), sem: spread(v, 'sem'), median: quantile([...v].sort((a, b) => a - b), 0.5) };
+    return { name: groupName(r), n: v.length, mean: mean(v), sd: spread(v, 'sd'), sem: spread(v, 'sem'), median: quantile([...v].sort((a, b) => a - b), 0.5) };
   }) };
 
   function text(s: string, x: number, y: number, size: number, family: FontFamily, anchor: 'start' | 'middle' | 'end', rot = 0): Prim {
@@ -772,6 +798,8 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
     return { t: 'text', x, y, rot, anchor, width: lay.width, runs: lay.runs, color: INK, family };
   }
 }
+
+const groupName = (r: Resolved) => (r.part === null ? r.label : `${r.label}, ${r.part}`).replace(/\\/g, '');
 
 function fitSamples(r: Resolved, xLog: boolean, n: number): [number][] {
   const xs = r.pts.map((q) => q.x).filter((v) => Number.isFinite(v) && (!xLog || v > 0));

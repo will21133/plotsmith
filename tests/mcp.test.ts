@@ -170,7 +170,7 @@ test('mistakes return clear errors, not crashes', async () => {
 
 test('example project through MCP', async () => {
   const c = await call('create_project', { name: 'Demo', example: true });
-  assert.equal(c.data.figures.length, 5);
+  assert.equal(c.data.figures.length, 7);
   const r = await call('render_figure', { project_id: c.data.id, figure: c.data.figures[2].id });
   assert.ok(!r.isError, r.text);
 });
@@ -304,4 +304,26 @@ test('round 3: presets do not drift, strict series edits, fit argument checks', 
   writeFileSync(csv, 'x\ty\n1\t2\n2\t4\n3\t6\n');
   const imp = await call('import_data', { project_id: id, path: csv });
   assert.equal(imp.data.detected.delimiter, 'tab');
+});
+
+test('heat maps, two factors and repeated measurements through the assistant', async () => {
+  const c = await call('create_project', { name: 'More', example: true });
+  const id = c.data.id;
+  let r = await call('heat_map', { project_id: id, sheet: 'Marks', mode: 'correlation', columns: ['Maths', 'Physics', 'History'], stars: true, name: 'Map', width_mm: 90 });
+  assert.ok(!r.isError, r.text);
+  assert.equal(r.data.correlations.length, 3);
+  assert.equal(r.data.figure.size_mm[0], 90);
+  assert.match(r.data.warnings.join(), /not adjusted/);
+  r = await call('heat_map', { project_id: id, figure: 'Map', half: true, colors: 'viridis' });
+  assert.equal(r.data.correlations.length, 3);
+  assert.deepEqual((await call('get_figure', { project_id: id, figure: 'Map' })).data.heatmap.columns, ['Maths', 'Physics', 'History']);
+  assert.match((await call('heat_map', { project_id: id, sheet: 'Joints', columns: ['Glue'] })).text, /row_names/);
+  assert.match((await call('heat_map', { project_id: id, figure: 'Two factors' })).text, /not a heat map/);
+  r = await call('create_figure', { project_id: id, sheet: 'Joints', series: [{ kind: 'means', x: 'Curing temperature', y: 'Shear strength', split: 'Glue' }], compare: { test: 'twoway' } });
+  assert.equal(r.data.comparison.anova_table[2].source, 'interaction (Curing temperature × Glue)');
+  assert.equal(r.data.comparison.pairs.length, 3);
+  r = await call('update_series', { project_id: id, figure: r.data.figure.id, series: '1', changes: { split: null } });
+  assert.match(r.data.warnings.join(), /second factor/);
+  r = await call('create_figure', { project_id: id, sheet: 'Marks', kind: 'means', compare: { test: 'repeated' } });
+  assert.ok(r.data.comparison.greenhouse_geisser_epsilon <= 1 && r.data.comparison.subjects === 60);
 });

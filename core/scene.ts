@@ -74,6 +74,8 @@ export interface Scene {
   /** Groups of a mean or box plot, and the test between them */
   groups: { name: string; n: number; mean: number; sd: number | null; sem: number | null; median: number }[];
   comparison: import('./compare.ts').Comparison | null;
+  /** Names of the two factors, when groups stand side by side */
+  factors?: [string, string];
   fits: { seriesId: string; label: string; result: import('./fit.ts').FitResult }[];
 }
 

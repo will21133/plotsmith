@@ -10,6 +10,9 @@ import { homedir } from 'node:os';
 import {
   APP_VERSION,
   FIT_MODELS,
+  HEAT_COLORS,
+  heatmapSchema,
+  isTextColumn,
   LEGEND_POSITIONS,
   MARKERS,
   PALETTES,
@@ -29,8 +32,10 @@ import { parseTable, sheetFromColumns, sheetFromTable } from '../core/table.ts';
 import { workbook } from '../app/xlsx.ts';
 import { figureSize } from '../core/panels.ts';
 import { comparisonReport, TESTS } from '../core/compare.ts';
+import { heatTable } from '../core/heatmap.ts';
 import { decodeText } from '../core/numbers.ts';
-import { DEFAULT_STYLE_ASPECTS, describeSheet, figureSpec, fitFromSpec, makeSeries, patchFigure, patchSeries, projectOutline, quickFigure, removeSheet, STYLE_ASPECTS, uniqueName, withStyle, type SeriesSpec, type StyleAspect } from '../core/ops.ts';
+import { DEFAULT_STYLE_ASPECTS, describeSheet, figureSpec, fitFromSpec, makeSeries, patchFigure, patchSeries, projectOutline, quickFigure,
+  quickHeatmap, removeSheet, STYLE_ASPECTS, uniqueName, withStyle, type SeriesSpec, type StyleAspect } from '../core/ops.ts';
 import { fitModel, MODEL_INFO } from '../core/fit.ts';
 import { exampleProject } from '../core/examples.ts';
 import { applyPreset, figureSchema, type Figure } from '../core/model.ts';
@@ -107,6 +112,7 @@ export function createMcpServer(store: Store): McpServer {
     y: z.string().describe('Y column name'),
     y_error: z.string().nullable().optional().describe('Column with ± error (SD, SEM …) drawn as error bars'),
     x_error: z.string().nullable().optional().describe('Column with horizontal ± error'),
+    split: z.string().nullable().optional().describe('For means and box with x: a second text column (second factor) that splits every group into bars side by side, one colour per value. Several series over the same x stand side by side too, one per series.'),
     label: z.string().optional().describe('Legend label (default: the y column name)'),
     color: z.string().regex(/^#[0-9a-fA-F]{6}$/, 'Use a colour like #D55E00 (#RRGGBB)').nullable().optional().describe('Colour as #RRGGBB; omit to use the palette'),
     marker: z.enum(MARKERS).optional(),
@@ -152,7 +158,7 @@ export function createMcpServer(store: Store): McpServer {
     mirror_ticks: z.boolean().optional().describe('Ticks also on top and right (with frame "box")'),
     compare: z
       .object({
-        test: z.enum(TESTS).optional().describe('welch = t test without assuming equal variances (default); paired = paired t test, pairs in the same row; mannwhitney = rank test; tukey = one-way analysis of variance with Tukey-Kramer comparisons. welch, paired and mannwhitney are adjusted by Holm when there are several pairs.'),
+        test: z.enum(TESTS).optional().describe('welch = t test without assuming equal variances (default); paired = paired t test, pairs in the same row; mannwhitney = rank test; tukey = one-way analysis of variance with Tukey-Kramer comparisons; repeated = repeated-measures analysis of variance, one row per subject and one column per condition, with Greenhouse-Geisser correction and paired comparisons; twoway = two-way analysis of variance (Type III) for groups side by side, then comparisons at each place on the axis. welch, paired and mannwhitney are adjusted by Holm when there are several pairs.'),
         show: z.enum(['stars', 'p']).optional(),
         pairs: z.enum(['significant', 'all', 'first']).optional().describe('Which brackets to draw; first = every group against the first one'),
       })
@@ -228,7 +234,7 @@ export function createMcpServer(store: Store): McpServer {
       ...(requestedName && requestedName !== f.name ? { note: `A figure named "${requestedName}" already exists, so this one is "${f.name}".` } : {}),
       fits: scene.fits.map((x) => fitSummary(x.result, x.label)),
       ...(scene.groups.length ? { groups: scene.groups } : {}),
-      ...(scene.comparison ? { comparison: comparisonReport(scene.comparison, scene.groups.map((g) => g.name)) } : {}),
+      ...(scene.comparison ? { comparison: comparisonReport(scene.comparison, scene.groups.map((g) => g.name), scene.factors) } : {}),
       warnings: scene.warnings.map((w) => w.en),
       next: 'Call render_figure to look at it, or export_figure to save it.',
     };
@@ -385,6 +391,50 @@ export function createMcpServer(store: Store): McpServer {
   );
 
   server.registerTool(
+    'heat_map',
+    {
+      title: 'Heat map',
+      description: 'Draw a table as coloured cells (mode values: every row of the sheet is a row of cells, every column a column), or the correlations between columns (mode correlation). Give figure to change an existing heat map; only the fields you give change. The result lists the correlations with n and unadjusted p. Style fields of update_figure (size, font, title, axis labels) work on it as well.',
+      inputSchema: {
+        project_id: pid,
+        sheet: sheetRef.optional().describe('Needed for a new heat map'),
+        figure: figRef.optional().describe('An existing heat map to change'),
+        columns: z.array(z.string()).max(200).optional().describe('Columns with numbers (default: all)'),
+        row_names: z.string().nullable().optional().describe('Column that names the rows'),
+        mode: z.enum(['values', 'correlation']).optional(),
+        method: z.enum(['pearson', 'spearman']).optional(),
+        half: z.boolean().optional().describe('Correlations only below the diagonal'),
+        numbers: z.boolean().optional().describe('Write the numbers into the cells'),
+        stars: z.boolean().optional().describe('Stars for correlations with p < 0.05 (not adjusted for many tests; say so in the caption)'),
+        colors: z.enum(HEAT_COLORS).optional().describe('auto: blue-white-red around 0 for correlations and data with both signs, otherwise viridis'),
+        min: z.number().nullable().optional(),
+        max: z.number().nullable().optional(),
+        label: z.string().optional().describe('Title of the colour bar, e.g. "Concentration (mg/L)"'),
+        ...(({ compare: _c, x_axis: _x, y_axis: _y, palette: _p, legend: _l, ticks: _t, mirror_ticks: _m, ...rest }) => rest)(style),
+      },
+    },
+    wrap((a: { project_id: string; sheet?: string; figure?: string; columns?: string[]; row_names?: string | null; mode?: 'values' | 'correlation'; method?: 'pearson' | 'spearman'; half?: boolean; numbers?: boolean; stars?: boolean; colors?: (typeof HEAT_COLORS)[number]; min?: number | null; max?: number | null; label?: string } & Style) =>
+      edit(a.project_id, (p) => {
+        const old = a.figure ? findFigure(p, a.figure) : null;
+        if (old && !old.heatmap) throw new UserError(`"${old.name}" is not a heat map.`);
+        if (!old && !a.sheet) throw new UserError('Give the sheet for the new heat map.');
+        const sheet = a.sheet ? findSheet(p, a.sheet) : findSheet(p, old!.heatmap!.sheetId);
+        const ids = a.columns?.map((c) => findColumn(sheet, c));
+        const text = ids?.find((c) => isTextColumn(c));
+        if (text) throw new UserError(`Column "${text.name}" contains text, not numbers. Use it as row_names.`);
+        const base = old && !a.sheet ? old : quickHeatmap(p, sheet, a.mode ?? old?.heatmap?.mode ?? 'values', ids?.map((c) => c.id) ?? [], a.name ? uniqueName(p.figures.map((f) => f.name), a.name) : undefined);
+        const given = Object.fromEntries((['mode', 'method', 'half', 'numbers', 'stars', 'colors', 'min', 'max', 'label'] as const).flatMap((k) => (a[k] !== undefined ? [[k, a[k]]] : [])));
+        const heatmap = heatmapSchema.parse({ ...base.heatmap, ...given, ...(ids ? { columns: ids.map((c) => c.id) } : {}), ...(a.row_names !== undefined ? { rowNames: a.row_names === null ? null : findColumn(sheet, a.row_names).id } : {}) });
+        const fig = restyle(p, { ...(old ?? base), heatmap }, { ...a, name: old ? a.name : undefined });
+        const next = { ...p, figures: old ? p.figures.map((f) => (f.id === fig.id ? fig : f)) : [...p.figures, fig] };
+        const x = heatTable(next, heatmap);
+        const r3 = (v: number | null) => (v === null ? null : Number(v.toPrecision(3)));
+        return { project: next, result: { ...figureResult(next, fig.id, a.name), ...(heatmap.mode === 'correlation' && x.columns.length <= 30 ? { correlations: x.rows.flatMap((row, i) => x.columns.flatMap((col, j) => (row !== col && x.cells[i][j] !== null && (heatmap.half || j < i) ? [{ a: row, b: col, r: r3(x.cells[i][j]), p: r3(x.p![i][j]) }] : []))), rows_used: x.n } : { rows: x.rows.length, columns: x.columns.length }) } };
+      }),
+    ),
+  );
+
+  server.registerTool(
     'combine_figures',
     {
       title: 'Several figures on one page',
@@ -476,7 +526,7 @@ export function createMcpServer(store: Store): McpServer {
     {
       title: 'Update series',
       description:
-        'Change a series: its columns (x, y, y_error, x_error; null clears an optional one), its sheet, how it looks (kind, colour, marker, line, label, bins), or its curve fit (fit: null removes it). Only the fields you give change; unknown fields are rejected.',
+        'Change a series: its columns (x, y, y_error, x_error, split; null clears an optional one), its sheet, how it looks (kind, colour, marker, line, label, bins), or its curve fit (fit: null removes it). Only the fields you give change; unknown fields are rejected.',
       inputSchema: {
         project_id: pid,
         figure: figRef,
@@ -491,7 +541,7 @@ export function createMcpServer(store: Store): McpServer {
       edit(project_id, (p) => {
         const { f, s } = findSeries(p, figure, series);
         let ns = patchSeries(s, seriesPatch(changes));
-        const dataKeys = ['x', 'y', 'y_error', 'x_error'] as const;
+        const dataKeys = ['x', 'y', 'y_error', 'x_error', 'split'] as const;
         if (changes.sheet !== undefined || dataKeys.some((k) => changes[k] !== undefined)) {
           const from = p.sheets.find((x) => x.id === s.sheetId);
           const to = changes.sheet !== undefined ? findSheet(p, changes.sheet) : from;
@@ -505,8 +555,8 @@ export function createMcpServer(store: Store): McpServer {
           const pick = (k: (typeof dataKeys)[number], cur: string | null) => (changes[k] !== undefined ? changes[k] : to === from ? nameOf(cur) : carry(cur));
           const y = pick('y', s.y);
           if (!y) throw new UserError(`Sheet "${to.name}" has no column "${nameOf(s.y)}"; give y.`);
-          const made = makeSeries(to, { kind: ns.kind, x: pick('x', s.x), y, y_error: pick('y_error', s.yErr), x_error: pick('x_error', s.xErr) });
-          ns = { ...ns, sheetId: to.id, x: made.x, y: made.y, yErr: made.yErr, xErr: made.xErr };
+          const made = makeSeries(to, { kind: ns.kind, x: pick('x', s.x), y, y_error: pick('y_error', s.yErr), x_error: pick('x_error', s.xErr), split: pick('split', s.split) });
+          ns = { ...ns, sheetId: to.id, x: made.x, y: made.y, yErr: made.yErr, xErr: made.xErr, split: made.split };
         }
         const next = { ...p, figures: p.figures.map((x) => (x.id === f.id ? { ...x, series: x.series.map((y) => (y.id === s.id ? ns : y)) } : x)) };
         return { project: next, result: figureResult(next, f.id) };

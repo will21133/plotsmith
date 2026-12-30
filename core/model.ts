@@ -3,7 +3,7 @@
 import { z } from 'zod';
 import { TESTS } from './compare.ts';
 
-export const APP_VERSION = '0.2.0';
+export const APP_VERSION = '0.3.0';
 export const FILE_EXT = '.plotsmith';
 
 /** An error whose message is safe to show to the user. */
@@ -78,6 +78,8 @@ export const seriesSchema = z.object({
   sheetId: id,
   x: id.nullable().default(null),
   y: id,
+  /** Mean and box plot: a second text column that splits every group (drawn side by side, in colours) */
+  split: id.nullable().default(null),
   yErr: id.nullable().default(null),
   xErr: id.nullable().default(null),
   label: text(300).default(''),
@@ -112,6 +114,28 @@ export const panelSchema = z.object({
   gap: z.number().min(0).max(50).default(4),
 });
 
+/** Coloured cells: the numbers of a table, or how strongly its columns go together */
+export const HEAT_COLORS = ['auto', 'viridis', 'blues', 'redblue'] as const;
+export const heatmapSchema = z.object({
+  sheetId: id,
+  columns: z.array(id).max(200).default([]),
+  /** Column with the names of the rows */
+  rowNames: id.nullable().default(null),
+  mode: z.enum(['values', 'correlation']).default('values'),
+  method: z.enum(['pearson', 'spearman']).default('pearson'),
+  /** Correlations only once, below the diagonal */
+  half: z.boolean().default(false),
+  numbers: z.boolean().default(true),
+  /** Stars for correlations that differ from 0 */
+  stars: z.boolean().default(false),
+  /** auto: red–blue around 0 for data with both signs, otherwise viridis */
+  colors: z.enum(HEAT_COLORS).default('auto'),
+  min: z.number().finite().nullable().default(null),
+  max: z.number().finite().nullable().default(null),
+  /** Title of the colour bar */
+  label: text(300).default(''),
+});
+
 export const figureSchema = z.object({
   id,
   name: text(200),
@@ -132,6 +156,7 @@ export const figureSchema = z.object({
   /** Test between the groups of a mean or box plot, drawn as brackets; calculated anew whenever the data change */
   compare: compareSchema.nullable().default(null),
   panels: panelSchema.nullable().default(null),
+  heatmap: heatmapSchema.nullable().default(null),
   series: z.array(seriesSchema).max(100).default([]),
 });
 
@@ -147,6 +172,7 @@ export type Cell = z.infer<typeof cellSchema>;
 export type Column = z.infer<typeof columnSchema>;
 export type Sheet = z.infer<typeof sheetSchema>;
 export type PanelSpec = z.infer<typeof panelSchema>;
+export type HeatmapSpec = z.infer<typeof heatmapSchema>;
 export type CompareSpec = z.infer<typeof compareSchema>;
 export type Axis = z.infer<typeof axisSchema>;
 export type Series = z.infer<typeof seriesSchema>;
@@ -196,11 +222,16 @@ export function checkReferences(p: Project) {
   }
   for (const f of p.figures) {
     unique(f.id);
+    if (f.heatmap) {
+      const sheet = p.sheets.find((x) => x.id === f.heatmap!.sheetId);
+      if (!sheet) throw new UserError(`Heat map "${f.name}" uses a sheet that does not exist.`, `热图“${f.name}”引用的数据表不存在。`);
+      for (const col of [...f.heatmap.columns, f.heatmap.rowNames]) if (col && !sheet.columns.some((c) => c.id === col)) throw new UserError(`Heat map "${f.name}" uses a column that does not exist in sheet "${sheet.name}".`, `热图“${f.name}”引用的列在数据表“${sheet.name}”中不存在。`);
+    }
     for (const s of f.series) {
       unique(s.id);
       const sheet = p.sheets.find((x) => x.id === s.sheetId);
       if (!sheet) throw new UserError(`Series "${s.label || s.id}" uses a sheet that does not exist.`, `数据系列“${s.label || s.id}”引用的数据表不存在。`);
-      for (const col of [s.x, s.y, s.yErr, s.xErr]) {
+      for (const col of [s.x, s.y, s.yErr, s.xErr, s.split]) {
         if (col && !sheet.columns.some((c) => c.id === col)) {
           throw new UserError(`Series "${s.label || s.id}" uses a column that does not exist in sheet "${sheet.name}".`, `数据系列“${s.label || s.id}”引用的列在数据表“${sheet.name}”中不存在。`);
         }

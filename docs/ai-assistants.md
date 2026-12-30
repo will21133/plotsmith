@@ -31,6 +31,7 @@ Then ask, for example:
 | `import_data`, `add_sheet`, `describe_sheet` | Read CSV/TSV files or inline columns; column types and summary statistics |
 | `create_figure`, `update_figure`, `get_figure`, `delete_figure` | Make figures; change size, fonts, axes, legend, palette, frame |
 | `add_series`, `update_series`, `remove_series` | Add data series; change type, colour, markers, lines, fits |
+| `heat_map` | Heat map of a table, or of the correlations between its columns |
 | `fit_curve` | Least-squares fit with parameters, standard errors and R² |
 | `render_figure` | Returns a PNG so the assistant can look at the figure |
 | `export_figure` | Saves PDF, SVG or PNG |

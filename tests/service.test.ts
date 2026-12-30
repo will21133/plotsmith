@@ -62,7 +62,7 @@ test('HTTP: create example, read, save, export all formats', async () => {
   const { id } = await r.json();
   r = await fetch(`${base}/api/projects/${id}`);
   const { project, rev } = await r.json();
-  assert.equal(project.figures.length, 5);
+  assert.equal(project.figures.length, 7);
   r = await json('PUT', `/api/projects/${id}`, { project: { ...project, name: 'Renamed' }, baseRev: rev });
   assert.equal(r.status, 200);
   // Stale revision → 409

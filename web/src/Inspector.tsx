@@ -11,6 +11,8 @@ import {
   applyPreset,
   isTextColumn,
   compareSchema,
+  HEAT_COLORS,
+  type HeatmapSpec,
   type Axis,
   type CompareSpec,
   type PanelSpec,
@@ -21,9 +23,10 @@ import {
 } from '../../core/model.ts';
 import { members, panelLabel } from '../../core/panels.ts';
 import { makeSeries } from '../../core/ops.ts';
+import { heatTable } from '../../core/heatmap.ts';
 import { MODEL_INFO, fmtNum, type FitResult } from '../../core/fit.ts';
 import { isGrouped, paletteColors } from '../../core/render.ts';
-import { comparisonSentence, pText, TEST_NAMES, TESTS } from '../../core/compare.ts';
+import { comparisonSentence, factorName, pText, TEST_NAMES, testsFor } from '../../core/compare.ts';
 import type { Scene } from '../../core/scene.ts';
 import { columnHeader } from '../../core/table.ts';
 import { t, useLang, type Key } from './i18n.ts';
@@ -68,19 +71,25 @@ export function Inspector({ project, figure, scene, update }: { project: Project
         <Row label={t('axisWidth')}>
           <NumberInput value={figure.axisWidth} min={0.1} max={5} step={0.25} suffix="pt" onChange={(v) => set('axisWidth', v ?? figure.axisWidth)} />
         </Row>
+        {!figure.heatmap && (
         <Row label={t('palette')}>
           <Select value={figure.palette} options={PALETTES.map((p) => ({ value: p, label: t(`palette.${p}` as Key) }))} onChange={(v) => set('palette', v)} />
         </Row>
+        )}
+        {!figure.heatmap && (
         <Row label={t('legend')}>
           <Select value={figure.legend} options={LEGEND_POSITIONS.map((p) => ({ value: p, label: t(`legend.${p}` as Key) }))} onChange={(v) => set('legend', v)} />
         </Row>
+        )}
         <Row label={t('frame')}>
           <Segmented value={figure.frame} options={[{ value: 'open', label: t('frameOpen') }, { value: 'box', label: t('frameBox') }]} onChange={(v) => set('frame', v)} />
         </Row>
+        {!figure.heatmap && (
         <Row label={t('ticks')}>
           <Segmented value={figure.ticks} options={[{ value: 'out', label: t('ticksOut') }, { value: 'in', label: t('ticksIn') }]} onChange={(v) => set('ticks', v)} />
         </Row>
-        {figure.frame === 'box' && (
+        )}
+        {figure.frame === 'box' && !figure.heatmap && (
           <div className="checks indent">
             <Check label={t('mirrorTicks')} checked={figure.mirrorTicks} onChange={(v) => set('mirrorTicks', v)} />
           </div>
@@ -90,6 +99,19 @@ export function Inspector({ project, figure, scene, update }: { project: Project
         </Row>
       </Section>
 
+      {figure.heatmap ? (
+        <>
+          <HeatPanel project={project} h={figure.heatmap} onChange={(v, key) => update((f) => ({ ...f, heatmap: v }), key)} />
+          {(['x', 'y'] as const).map((k) => (
+            <Section key={k} title={t(k === 'x' ? 'xAxis' : 'yAxis')} id={`sec-${k}`}>
+              <Row label={t('label')}>
+                <TextInput value={figure[k].label} onChange={(v) => update((f) => ({ ...f, [k]: { ...f[k], label: v } }), `sec-${k}.label`)} />
+              </Row>
+            </Section>
+          ))}
+        </>
+      ) : (
+        <>
       <AxisSection id="sec-x" title={t('xAxis')} axis={figure.x} onChange={(a, key) => update((f) => ({ ...f, x: a }), key)} />
       <AxisSection id="sec-y" title={t('yAxis')} axis={figure.y} onChange={(a, key) => update((f) => ({ ...f, y: a }), key)} />
 
@@ -146,6 +168,8 @@ export function Inspector({ project, figure, scene, update }: { project: Project
         {figure.series.length === 0 && <p className="muted small">{t('emptyFigure')}</p>}
       </Section>
 
+        </>
+      )}
       {figure.series.some((s) => isGrouped(s.kind)) && <CompareSection figure={figure} scene={scene} onChange={(c) => update((f) => ({ ...f, compare: c }))} />}
 
       {scene && scene.fits.length > 0 && (
@@ -215,17 +239,78 @@ function PagePanel({ project, figure, panels: v, onChange }: { project: Project;
   );
 }
 
+function HeatPanel({ project, h, onChange }: { project: Project; h: HeatmapSpec; onChange: (v: HeatmapSpec, key: string) => void }) {
+  const sheet = project.sheets.find((x) => x.id === h.sheetId);
+  const set = <K extends keyof HeatmapSpec>(k: K, v: HeatmapSpec[K]) => onChange({ ...h, [k]: v }, `heat.${String(k)}`);
+  const numeric = (sheet?.columns ?? []).filter((c) => !isTextColumn(c));
+  const corr = h.mode === 'correlation';
+  const copy = () => {
+    const x = heatTable(project, h);
+    const tsv = [['', ...x.columns], ...x.rows.map((r, i) => [r, ...x.cells[i].map((v) => (v === null ? '' : corr ? v.toFixed(3) : String(v)))])].map((r) => r.join('\t')).join('\n');
+    navigator.clipboard?.writeText(tsv).then(() => toast(t('copied')), () => {});
+  };
+  return (
+    <Section title={t('heatCells')} id="sec-heat" extra={<button type="button" className="icon-btn" title={t('copy')} aria-label={t('copy')} onClick={copy}><Copy size={13} /></button>}>
+      {project.sheets.length > 1 && (
+        <Row label={t('sheet')}>
+          <Select value={h.sheetId} options={project.sheets.map((x) => ({ value: x.id, label: x.name }))} onChange={(id) => { const s = project.sheets.find((x) => x.id === id)!; onChange({ ...h, sheetId: id, columns: s.columns.filter((c) => !isTextColumn(c)).slice(0, 200).map((c) => c.id), rowNames: s.columns.find(isTextColumn)?.id ?? null }, 'heat.sheet'); }} />
+        </Row>
+      )}
+      <Row label={t('heatShow')}>
+        <Segmented value={h.mode} options={[{ value: 'values', label: t('heatValues') }, { value: 'correlation', label: t('heatCorr') }]} onChange={(v) => set('mode', v)} />
+      </Row>
+      {corr ? (
+        <Row label={t('method')}>
+          <Segmented value={h.method} options={[{ value: 'pearson', label: 'Pearson' }, { value: 'spearman', label: 'Spearman' }]} onChange={(v) => set('method', v)} />
+        </Row>
+      ) : (
+        <Row label={t('rowNames')}>
+          <Select value={h.rowNames ?? ''} options={[{ value: '', label: t('rowNumber') }, ...(sheet?.columns ?? []).map((c) => ({ value: c.id, label: columnHeader(c) }))]} onChange={(v) => set('rowNames', v || null)} />
+        </Row>
+      )}
+      <Row label={t('palette')}>
+        <Select value={h.colors} options={HEAT_COLORS.map((k) => ({ value: k, label: t(`heat.${k}` as Key) }))} onChange={(v) => set('colors', v)} />
+      </Row>
+      <Row label={t('colorRange')}>
+        <span className="range">
+          <NumberInput value={h.min} nullable placeholder={t('auto')} onChange={(v) => set('min', v)} />
+          <span className="muted">–</span>
+          <NumberInput value={h.max} nullable placeholder={t('auto')} onChange={(v) => set('max', v)} />
+        </span>
+      </Row>
+      <Row label={t('barTitle')}>
+        <TextInput value={h.label} placeholder={corr ? t('auto') : ''} onChange={(v) => set('label', v)} />
+      </Row>
+      <div className="checks indent column">
+        <Check label={t('numbersIn')} checked={h.numbers} onChange={(v) => set('numbers', v)} />
+        {corr && <Check label={t('starsIn')} checked={h.stars} onChange={(v) => set('stars', v)} />}
+        {corr && <Check label={t('halfOnly')} checked={h.half} onChange={(v) => set('half', v)} />}
+      </div>
+      <Row label={t('heatColumns')}>
+        <span className="muted small">{h.columns.length} / {numeric.length}</span>
+      </Row>
+      <div className="checks indent column heat-columns">
+        {numeric.slice(0, 200).map((c) => (
+          <Check key={c.id} label={columnHeader(c)} checked={h.columns.includes(c.id)} onChange={(v) => set('columns', v ? numeric.filter((x) => x.id === c.id || h.columns.includes(x.id)).map((x) => x.id) : h.columns.filter((x) => x !== c.id))} />
+        ))}
+      </div>
+    </Section>
+  );
+}
+
 function CompareSection({ figure, scene, onChange }: { figure: Figure; scene: Scene | null; onChange: (c: CompareSpec | null) => void }) {
   const lang = useLang();
   const c = figure.compare;
   const r = scene?.comparison;
   const first = figure.series.find((s) => isGrouped(s.kind))!;
   const names = scene?.groups.map((g) => g.name) ?? [];
-  const caption = c && r && r.pairs.length ? comparisonSentence(r, scene!.groups, { lang, bars: first.kind === 'box' ? 'box' : first.error, points: first.points, show: c.show, which: c.which }) : '';
+  const two = !!scene?.factors;
+  const tests = testsFor(two);
+  const caption = c && r && r.pairs.length ? comparisonSentence(r, scene!.groups, { lang, bars: first.kind === 'box' ? 'box' : first.error, points: first.points, show: c.show, which: c.which, factors: scene!.factors }) : '';
   return (
     <Section title={t('compareGroups')} id="sec-compare">
       <Row label={t('test')}>
-        <Select value={c?.test ?? ''} options={[{ value: '', label: t('noTest') }, ...TESTS.map((k) => ({ value: k, label: TEST_NAMES[k][lang] }))]} onChange={(v) => onChange(v ? compareSchema.parse({ ...(c ?? {}), test: v }) : null)} />
+        <Select value={c?.test ?? ''} options={[{ value: '', label: t('noTest') }, ...[...tests, ...(c && !tests.includes(c.test) ? [c.test] : [])].map((k) => ({ value: k, label: TEST_NAMES[k][lang] }))]} onChange={(v) => onChange(v ? compareSchema.parse({ ...(c ?? {}), test: v, ...(v === 'twoway' && !c ? { which: 'significant' } : {}) }) : null)} />
       </Row>
       {!c && <p className="muted small">{t('testHint')}</p>}
       {c && (
@@ -243,7 +328,29 @@ function CompareSection({ figure, scene, onChange }: { figure: Figure; scene: Sc
           ))}
           {!!r?.pairs.length && (
             <div className="fit">
-              {r.anova && <div className="fit-formula">{`F(${r.anova.df1}, ${r.anova.df2}) = ${r.anova.F.toPrecision(4)}, ${pText(r.anova.p)}`}</div>}
+              {r.table && (
+                <table className="fit-table anova">
+                  <thead>
+                    <tr>
+                      <th>{t('source')}</th>
+                      <th>df</th>
+                      <th>F</th>
+                      <th>p</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {r.table.map((q) => (
+                      <tr key={q.key}>
+                        <td>{factorName(q.key, scene!.factors, lang)}</td>
+                        <td>{q.df}</td>
+                        <td>{q.F === null ? '' : fmtNum(q.F, 4)}</td>
+                        <td>{q.p === null ? '' : q.p < 0.0001 ? '< 0.0001' : q.p.toPrecision(2)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+              {r.anova && <div className="fit-formula">{`F(${fmtNum(r.anova.df1, 3)}, ${fmtNum(r.anova.df2, 4)}) = ${r.anova.F.toPrecision(4)}, ${pText(r.anova.p)}`}</div>}
               <table className="fit-table">
                 <thead>
                   <tr>
@@ -375,7 +482,7 @@ function SeriesCard({
               const yc = byName(s.y);
               const y = (yc && !isTextColumn(sh.columns.find((c) => c.id === yc)!) ? yc : null) ?? sh.columns.find((c) => !isTextColumn(c) && c.id !== byName(s.x))?.id;
               if (!y) return toast(t('noNumeric'), 'error');
-              onChange({ ...s, sheetId: id, x: byName(s.x), y, yErr: byName(s.yErr), xErr: byName(s.xErr) });
+              onChange({ ...s, sheetId: id, x: byName(s.x), y, yErr: byName(s.yErr), xErr: byName(s.xErr), split: byName(s.split) });
             }}
           />
         </Row>
@@ -388,6 +495,11 @@ function SeriesCard({
       {grouped && cols.some(isTextColumn) && (
         <Row label={t('groupColumn')}>
           <Select value={s.x && isTextColumn(cols.find((c) => c.id === s.x) ?? cols[0]) ? s.x : ''} options={[{ value: '', label: t('everyColumn') }, ...colOpts(cols.filter(isTextColumn))]} onChange={(v) => set('x', v || null)} />
+        </Row>
+      )}
+      {grouped && !!s.x && cols.filter(isTextColumn).length > 1 && (
+        <Row label={t('splitColumn')}>
+          <Select value={s.split ?? ''} options={[{ value: '', label: t('noSplit') }, ...colOpts(cols.filter((c) => isTextColumn(c) && c.id !== s.x))]} onChange={(v) => set('split', v || null)} />
         </Row>
       )}
       <Row label={t('yColumn')}>
