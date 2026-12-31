@@ -1,8 +1,8 @@
 # Plotsmith: scientific plots with error bars and curve fits
 
-Open an Excel file, or paste a table, and get a figure you can put in a paper: error bars, fitted line, right size in millimetres, vector PDF. Free, for Mac and Windows.
+Open an Excel file, or paste a table, and get a figure you can put in a paper: error bars, fitted line, right size in millimetres, vector PDF. Free, in the browser or on Mac, Windows and Linux.
 
-[**Use it in the browser**](https://will21133.github.io/plotsmith/online/) · [**Download**](https://github.com/will21133/plotsmith/releases/latest) · [中文](docs/README.zh-CN.md)
+[**Use it in the browser**](https://will21133.github.io/plotsmith/online/) · [**Download**](https://github.com/will21133/plotsmith/releases/latest) · [How the numbers are checked](https://will21133.github.io/checks/) · [中文](docs/README.zh-CN.md)
 
 ![Opening an Excel file with six measurements, making a scatter plot, adding a linear fit and exporting it](docs/images/demo.gif)
 

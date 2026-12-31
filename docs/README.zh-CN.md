@@ -1,8 +1,8 @@
 # Plotsmith：科研绘图和曲线拟合
 
-打开 Excel 文件，或者粘贴一张表，就能得到可以放进论文的图：误差棒、拟合线、毫米尺寸、矢量 PDF。免费，Mac 和 Windows 都能用。
+打开 Excel 文件，或者粘贴一张表，就能得到可以放进论文的图：误差棒、拟合线、毫米尺寸、矢量 PDF。免费，打开网页就能用，也有 Mac、Windows 和 Linux 版。
 
-[**在线使用**](https://will21133.github.io/plotsmith/online/?lang=zh) · [**下载**](https://github.com/will21133/plotsmith/releases/latest) · [English](../README.md)
+[**在线使用**](https://will21133.github.io/plotsmith/online/?lang=zh) · [**下载**](https://github.com/will21133/plotsmith/releases/latest) · [数字是怎么核对的](https://will21133.github.io/zh/checks/) · [English](../README.md)
 
 ![打开有六组测量数据的 Excel 文件，画散点图，加线性拟合，导出](images/demo-zh.gif)
 
