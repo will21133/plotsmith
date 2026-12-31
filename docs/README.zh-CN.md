@@ -22,7 +22,7 @@
 
 <img src="images/means.png" width="420" alt="四组均值，带数据点、误差棒和星号连线">
 
-**做不了的**：三个以上因素、混合设计、带聚类的热图、三维图、等高线图。打不开 Origin 文件。需要这些的话，可以看看 [LabPlot](https://labplot.org)（免费，功能更多）、Origin 或 Prism。
+**做不了的**：三个以上因素、混合设计、带聚类的热图、三维图、等高线图。打不开 Origin 文件。[LabPlot](https://labplot.org) 免费，二维图的种类更多，也能读一部分 Origin 文件；三维图和等高线图请用 Origin、Python 或 gnuplot。
 
 ## 拟合结果可信吗
 

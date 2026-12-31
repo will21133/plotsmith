@@ -31,7 +31,7 @@ For groups it runs the usual tests (Welch's t test, paired t test, Mann-Whitney,
 
 <img src="docs/images/means.png" width="420" alt="Means of four groups with single values, error bars and brackets with stars">
 
-**It does not do** three factors or mixed designs, clustered heat maps, 3D or contour plots. It cannot open Origin files. If you need those, look at [LabPlot](https://labplot.org) (free, more features), Origin or Prism.
+**It does not do** three factors or mixed designs, clustered heat maps, 3D or contour plots. It cannot open Origin files. [LabPlot](https://labplot.org) is free, does more kinds of 2D plots and reads some Origin files. For 3D and contour plots use Origin, Python or gnuplot.
 
 ## Can I trust the fits?
 
