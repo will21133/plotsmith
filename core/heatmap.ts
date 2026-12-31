@@ -6,6 +6,7 @@ import { MM, type PathCmd, type Prim, type Region, type Scene } from './scene.ts
 import { pt } from './dist.ts';
 import { stars } from './compare.ts';
 import { literal } from './render.ts';
+import { cluster, flip, standardise, treeOf, type Tree } from './cluster.ts';
 
 const RAMPS = {
   viridis: ['#440154', '#482878', '#3E4A89', '#31688E', '#26828E', '#1F9E89', '#35B779', '#6DCD59', '#B4DE2C', '#FDE725'],
@@ -52,8 +53,64 @@ export function correlate(a: Column, b: Column, method: HeatmapSpec['method']): 
   return { r, n, p: Math.abs(r) >= 1 ? 0 : 2 * pt(-Math.abs(r) * Math.sqrt((n - 2) / (1 - r * r)), n - 2) };
 }
 
-export interface HeatTable { rows: string[]; columns: string[]; cells: (number | null)[][]; p?: (number | null)[][]; n?: [number, number] }
+export interface HeatTable {
+  rows: string[];
+  columns: string[];
+  cells: (number | null)[][];
+  p?: (number | null)[][];
+  n?: [number, number];
+  /** Joins from the clustering, for places counted in the drawn order */
+  rowTree?: Tree['joins'];
+  columnTree?: Tree['joins'];
+  /** Why there is no clustering */
+  problems?: { en: string; zh: string }[];
+}
+/** More than this many rows or columns are not compared pair by pair */
+const MOST = 3000;
+/** The same joins with the leaves numbered by their place in the drawing */
+const placed = (t: Tree): Tree['joins'] => { const at = new Map(t.order.map((x, i) => [x, i])); return t.joins.map((j) => ({ ...j, a: at.get(j.a) ?? j.a, b: at.get(j.b) ?? j.b })); };
+
+/** The table as it is drawn: standardised and in the order of the clustering where that is asked for */
 export function heatTable(p: Project, h: HeatmapSpec): HeatTable {
+  let T = plainTable(p, h);
+  if (h.mode === 'values' && h.scale !== 'none') T = { ...T, cells: h.scale === 'rows' ? standardise(T.cells) : flip(standardise(flip(T.cells))) };
+  if (h.cluster === 'none' || !T.rows.length || !T.columns.length) return h.half && h.mode === 'correlation' ? lower(T) : T;
+  const problems: { en: string; zh: string }[] = h.linkage === 'ward' && (h.mode === 'correlation' || h.distance === 'correlation') ? [{ en: 'Ward’s method is meant for Euclidean distances; with correlations average linkage is the usual choice.', zh: 'Ward 法是为欧氏距离设计的；用相关系数时，一般选“平均”。' }] : [];
+  if (h.mode === 'correlation') {
+    // Columns that rise and fall together are close: 1 − r
+    const k = T.cells.findIndex((r) => r.filter((v) => v === null).length > r.length / 2);
+    const any = T.cells.some((r) => r.some((v) => v === null));
+    if (any) problems.push({ en: `Some correlations cannot be calculated${k >= 0 ? ` (look at “${T.columns[k]}”)` : ''}, so the columns are not clustered.`, zh: `有的相关系数算不出来${k >= 0 ? `（请检查“${T.columns[k]}”）` : ''}，因此没有聚类。` });
+    else {
+      const t = cluster(T.cells.map((r, i) => r.map((v, j) => (i === j ? 0 : 1 - v!))), h.linkage);
+      const pick = <V,>(m: V[][]) => t.order.map((i) => t.order.map((j) => m[i][j]));
+      const names = t.order.map((i) => T.columns[i]);
+      T = { ...T, rows: names, columns: names, cells: pick(T.cells), p: pick(T.p!), ...(h.half ? {} : { rowTree: placed(t), columnTree: placed(t) }) };
+    }
+    return { ...(h.half ? lower(T) : T), problems };
+  }
+  // Both trees come from the same table, before anything is moved
+  const from = T.cells;
+  const tree = (rows: (number | null)[][], names: string[], en: string, zh: string): Tree | null => {
+    if (rows.length > MOST) { problems.push({ en: `More than ${MOST} ${en} are not clustered.`, zh: `超过 ${MOST} ${zh}，没有聚类。` }); return null; }
+    const t = treeOf(rows, h.distance, h.linkage);
+    if ('order' in t) return t;
+    problems.push({ en: `The ${en} are not clustered: “${names[t.bad]}” has too few numbers${h.distance === 'correlation' ? ' or no scatter' : ''} to be compared with the others.`, zh: `${zh === '行' ? '各行' : '各列'}没有聚类：“${names[t.bad]}”的数值太少${h.distance === 'correlation' ? '或没有波动' : ''}，无法和其他的比较。` });
+    return null;
+  };
+  const R = h.cluster !== 'columns' ? tree(from, T.rows, 'rows', '行') : null;
+  const C = h.cluster !== 'rows' ? tree(flip(from), T.columns, 'columns', '列') : null;
+  if (R) T = { ...T, rows: R.order.map((i) => T.rows[i]), cells: R.order.map((i) => T.cells[i]), rowTree: placed(R) };
+  if (C) T = { ...T, columns: C.order.map((j) => T.columns[j]), cells: T.cells.map((r) => C.order.map((j) => r[j])), columnTree: placed(C) };
+  return { ...T, problems };
+}
+/** Below the diagonal only, without the empty first row and last column */
+const lower = (T: HeatTable): HeatTable => {
+  const cut = <V,>(m: (V | null)[][]) => m.slice(1).map((r, i) => r.slice(0, -1).map((v, j) => (j > i ? null : v)));
+  return { ...T, rows: T.rows.slice(1), columns: T.columns.slice(0, -1), cells: cut(T.cells), p: cut(T.p!) };
+};
+
+function plainTable(p: Project, h: HeatmapSpec): HeatTable {
   const sheet = p.sheets.find((s) => s.id === h.sheetId);
   const cols = h.columns.flatMap((id) => sheet?.columns.filter((c) => c.id === id && !isTextColumn(c)) ?? []);
   const columns = cols.map((c) => c.name);
@@ -62,10 +119,9 @@ export function heatTable(p: Project, h: HeatmapSpec): HeatTable {
     const rows = Array.from({ length: sheet ? rowCount(sheet) : 0 }, (_, i) => i).filter((i) => cols.some((c) => num(c.values[i]) !== null));
     return { rows: rows.map((i) => { const v = names?.values[i]; return names ? (v === null || v === undefined ? '' : String(v)) : String(i + 1); }), columns, cells: rows.map((i) => cols.map((c) => num(c.values[i]))) };
   }
-  const all = cols.map((a, i) => cols.map((b, j) => (h.half && j >= i ? null : i === j ? { r: 1, n: 0, p: NaN } : correlate(a, b, h.method))));
+  const all = cols.map((a, i) => cols.map((b, j) => (i === j ? { r: 1, n: 0, p: NaN } : correlate(a, b, h.method))));
   const ns = all.flat().filter((q) => q && q.n).map((q) => q!.n);
-  const cut = <T,>(m: T[][]) => (h.half ? m.slice(1).map((r) => r.slice(0, -1)) : m);
-  return { rows: h.half ? columns.slice(1) : columns, columns: h.half ? columns.slice(0, -1) : columns, cells: cut(all.map((r) => r.map((q) => (q && Number.isFinite(q.r) ? q.r : null)))), p: cut(all.map((r) => r.map((q) => (q && Number.isFinite(q.p) ? q.p : null)))), n: ns.length ? [Math.min(...ns), Math.max(...ns)] : [0, 0] };
+  return { rows: columns, columns, cells: all.map((r) => r.map((q) => (Number.isFinite(q.r) ? q.r : null))), p: all.map((r) => r.map((q) => (Number.isFinite(q.p) ? q.p : null))), n: ns.length ? [Math.min(...ns), Math.max(...ns)] : [0, 0] };
 }
 
 export function renderHeatmap(p: Project, f: Figure, lang: 'en' | 'zh' = 'en'): Scene {
@@ -107,15 +163,19 @@ export function renderHeatmap(p: Project, f: Figure, lang: 'en' | 'zh' = 'en'): 
   const yl = f.y.label;
   const rowNames = T.rows.map((s) => literal(s));
   const colNames = T.columns.map((s) => literal(s));
-  const barTitle = h.label || (corr ? (h.method === 'pearson' ? (zh ? '相关系数 r' : 'Correlation r') : zh ? 'Spearman 相关系数 ρ' : 'Spearman’s ρ') : '');
+  const barTitle = h.label || (corr ? (h.method === 'pearson' ? (zh ? '相关系数 r' : 'Correlation r') : zh ? 'Spearman 相关系数 ρ' : 'Spearman’s ρ') : h.scale !== 'none' ? (zh ? 'z 分数' : 'z score') : '');
+  for (const q of T.problems ?? []) warn(q.en, q.zh);
   const ticks = linearTicks(lo, hi, 5).ticks.filter((t) => t.v >= lo - 1e-9 * (hi - lo) && t.v <= hi + 1e-9 * (hi - lo));
   const tickW = Math.max(fs, ...ticks.map((t) => width(t.label)));
   const barW = fs * 1.1;
   const right = edge + (barTitle ? fs * 1.35 : 0) + tickW + pad + fs * 0.35 + barW + fs * 1.1;
-  const top = edge + (f.title ? fs * 1.9 : fs * 0.2);
+  // The trees stand between the title and the cells, and between the names and the cells
+  const treeH = h.tree && T.columnTree?.length ? Math.min(H * 0.16, fs * 4) : 0;
+  const treeW = h.tree && T.rowTree?.length ? Math.min(W * 0.14, fs * 4) : 0;
+  const top = edge + (f.title ? fs * 1.9 : fs * 0.2) + treeH;
   const roomForRows = W * 0.45;
   const rowW = Math.min(roomForRows, Math.max(0, ...rowNames.map((s) => width(s))));
-  const left = edge + (yl ? fs * 1.45 : 0) + rowW + pad;
+  const left = edge + (yl ? fs * 1.45 : 0) + rowW + pad + treeW;
   const pw = Math.max(10, W - left - right);
   const cw = pw / Math.max(1, nc);
   const widest = Math.max(0, ...colNames.map((s) => width(s)));
@@ -152,11 +212,29 @@ export function renderHeatmap(p: Project, f: Figure, lang: 'en' | 'zh' = 'en'): 
   }
   if (f.frame === 'box') box(left, top, pw, ph, null, INK, f.axisWidth, 'axes');
 
+  // ---- Trees: the height of a join is the distance between what it joins ----
+  const draw = (joins: Tree['joins'], n0: number, at: (place: number, height: number) => [number, number]) => {
+    const most = joins.reduce((m, j) => Math.max(m, j.height), 0) || 1;
+    const node = Array.from({ length: n0 }, (_, i) => ({ place: i + 0.5, height: 0 }));
+    const d: PathCmd[] = [];
+    for (const j of joins) {
+      const [u, v] = [node[j.a], node[j.b]];
+      const y = j.height / most;
+      const pts = [at(u.place, u.height), at(u.place, y), at(v.place, y), at(v.place, v.height)];
+      pts.forEach(([px, py], i) => d.push([i ? 'L' : 'M', px, py]));
+      node.push({ place: (u.place + v.place) / 2, height: y });
+    }
+    items.push({ t: 'path', d, fill: null, stroke: INK, width: Math.max(0.3, f.axisWidth * 0.7), join: 'miter', clip: false, group: 'trees' });
+  };
+  const gap = pad * 0.4;
+  if (treeH) draw(T.columnTree!, nc, (q, y) => [left + q * cw, top - gap - y * (treeH - gap * 2)]);
+  if (treeW) draw(T.rowTree!, nr, (q, y) => [left - gap - y * (treeW - gap * 2), top + q * ch]);
+
   // ---- Names; every second, third … when they would touch ----
   const everyR = Math.max(1, Math.ceil((fs * 1.05) / ch));
   const everyC = turned ? Math.max(1, Math.ceil((fs * 1.05) / cw)) : 1;
   const shorten = (s: string, room: number) => { if (width(s) <= room) return s; let k = s.length; while (k > 1 && width(s.slice(0, k) + '…') > room) k--; return s.slice(0, k).replace(/\\$/, '') + '…'; };
-  rowNames.forEach((s, i) => { if (i % everyR === 0) text(shorten(s, rowW + 0.01), left - pad, top + (i + 0.5) * ch + fs * 0.35, fs, 'end'); });
+  rowNames.forEach((s, i) => { if (i % everyR === 0) text(shorten(s, rowW + 0.01), left - treeW - pad, top + (i + 0.5) * ch + fs * 0.35, fs, 'end'); });
   colNames.forEach((s, j) => {
     if (j % everyC) return;
     const x = left + (j + 0.5) * cw;

@@ -33,6 +33,7 @@ import { workbook } from '../app/xlsx.ts';
 import { figureSize } from '../core/panels.ts';
 import { comparisonReport, TESTS } from '../core/compare.ts';
 import { heatTable } from '../core/heatmap.ts';
+import { DISTANCES, LINKAGES } from '../core/cluster.ts';
 import { decodeText } from '../core/numbers.ts';
 import { DEFAULT_STYLE_ASPECTS, describeSheet, figureSpec, fitFromSpec, makeSeries, patchFigure, patchSeries, projectOutline, quickFigure,
   quickHeatmap, removeSheet, STYLE_ASPECTS, uniqueName, withStyle, type SeriesSpec, type StyleAspect } from '../core/ops.ts';
@@ -158,9 +159,10 @@ export function createMcpServer(store: Store): McpServer {
     mirror_ticks: z.boolean().optional().describe('Ticks also on top and right (with frame "box")'),
     compare: z
       .object({
-        test: z.enum(TESTS).optional().describe('welch = t test without assuming equal variances (default); paired = paired t test, pairs in the same row; mannwhitney = rank test; tukey = one-way analysis of variance with Tukey-Kramer comparisons; repeated = repeated-measures analysis of variance, one row per subject and one column per condition, with Greenhouse-Geisser correction and paired comparisons; twoway = two-way analysis of variance (Type III) for groups side by side, then comparisons at each place on the axis. welch, paired and mannwhitney are adjusted by Holm when there are several pairs.'),
+        test: z.enum(TESTS).optional().describe('welch = t test without assuming equal variances (default); paired = paired t test, pairs in the same row; mannwhitney = rank test; tukey = one-way analysis of variance with Tukey-Kramer comparisons; repeated = repeated-measures analysis of variance, one row per subject and one column per condition, with Greenhouse-Geisser correction and paired comparisons; twoway = two-way analysis of variance (Type III) for groups side by side, then comparisons at each place on the axis; mixed = one factor between subjects and one within (for example treatment and control, each measured before and after): the figure needs two factors, either split, or one column per condition over the same groups. welch, paired and mannwhitney are adjusted by Holm when there are several pairs.'),
         show: z.enum(['stars', 'p']).optional(),
         pairs: z.enum(['significant', 'all', 'first']).optional().describe('Which brackets to draw; first = every group against the first one'),
+        subject: z.string().nullable().optional().describe('For paired, repeated and mixed in a long table (one value per row): column that names the subject. Subjects of different groups need different names. Without it every row is one subject'),
       })
       .nullable()
       .optional()
@@ -182,7 +184,7 @@ export function createMcpServer(store: Store): McpServer {
     if (s.frame !== undefined) patch.frame = s.frame;
     if (s.ticks !== undefined) patch.ticks = s.ticks;
     if (s.mirror_ticks !== undefined) patch.mirrorTicks = s.mirror_ticks;
-    if (s.compare !== undefined) patch.compare = s.compare && { ...(s.compare.test ? { test: s.compare.test } : {}), ...(s.compare.show ? { show: s.compare.show } : {}), ...(s.compare.pairs ? { which: s.compare.pairs } : {}) };
+    if (s.compare !== undefined) patch.compare = s.compare && { ...(s.compare.subject !== undefined ? { subject: s.compare.subject } : {}), ...(s.compare.test ? { test: s.compare.test } : {}), ...(s.compare.show ? { show: s.compare.show } : {}), ...(s.compare.pairs ? { which: s.compare.pairs } : {}) };
     for (const [k, a] of [['x', s.x_axis], ['y', s.y_axis]] as const) {
       if (!a) continue;
       const ax: Record<string, unknown> = {};
@@ -215,7 +217,14 @@ export function createMcpServer(store: Store): McpServer {
   };
   /** Style edits, size preset (with matching type scale) and a unique name. */
   const restyle = (p: Project, f: Figure, a: Style): Figure => {
-    let nf = patchFigure(f, stylePatch(a));
+    const patch = stylePatch(a);
+    const cmp = patch.compare as { subject?: string | null } | null | undefined;
+    if (cmp?.subject) {
+      const sheet = p.sheets.find((x) => x.id === f.series[0]?.sheetId);
+      if (!sheet) throw new UserError('subject needs a figure with data.');
+      cmp.subject = findColumn(sheet, cmp.subject).id;
+    }
+    let nf = patchFigure(f, patch);
     if (a.preset) nf = applyPreset(nf, SIZE_PRESETS.find((x) => x.id === a.preset)!);
     if (a.name !== undefined && a.name !== f.name) nf = { ...nf, name: uniqueName(p.figures.filter((x) => x.id !== f.id).map((x) => x.name), a.name) };
     // Explicit sizes win over the preset
@@ -410,10 +419,15 @@ export function createMcpServer(store: Store): McpServer {
         min: z.number().nullable().optional(),
         max: z.number().nullable().optional(),
         label: z.string().optional().describe('Title of the colour bar, e.g. "Concentration (mg/L)"'),
+        scale: z.enum(['none', 'rows', 'columns']).optional().describe('Values only: standardise every row or column (z scores), usual for gene expression by rows'),
+        cluster: z.enum(['none', 'rows', 'columns', 'both']).optional().describe('Hierarchical clustering: puts rows or columns that are alike next to each other and draws the tree. For correlations any choice but none clusters the columns by 1 - r'),
+        linkage: z.enum(LINKAGES).optional().describe('Default average (UPGMA)'),
+        distance: z.enum(DISTANCES).optional().describe('Values only: euclidean (default) or 1 - correlation'),
+        tree: z.boolean().optional().describe('Draw the tree (default true)'),
         ...(({ compare: _c, x_axis: _x, y_axis: _y, palette: _p, legend: _l, ticks: _t, mirror_ticks: _m, ...rest }) => rest)(style),
       },
     },
-    wrap((a: { project_id: string; sheet?: string; figure?: string; columns?: string[]; row_names?: string | null; mode?: 'values' | 'correlation'; method?: 'pearson' | 'spearman'; half?: boolean; numbers?: boolean; stars?: boolean; colors?: (typeof HEAT_COLORS)[number]; min?: number | null; max?: number | null; label?: string } & Style) =>
+    wrap((a: { project_id: string; sheet?: string; figure?: string; columns?: string[]; row_names?: string | null; mode?: 'values' | 'correlation'; method?: 'pearson' | 'spearman'; half?: boolean; numbers?: boolean; stars?: boolean; colors?: (typeof HEAT_COLORS)[number]; min?: number | null; max?: number | null; label?: string; scale?: string; cluster?: string; linkage?: string; distance?: string; tree?: boolean } & Style) =>
       edit(a.project_id, (p) => {
         const old = a.figure ? findFigure(p, a.figure) : null;
         if (old && !old.heatmap) throw new UserError(`"${old.name}" is not a heat map.`);
@@ -423,13 +437,13 @@ export function createMcpServer(store: Store): McpServer {
         const text = ids?.find((c) => isTextColumn(c));
         if (text) throw new UserError(`Column "${text.name}" contains text, not numbers. Use it as row_names.`);
         const base = old && !a.sheet ? old : quickHeatmap(p, sheet, a.mode ?? old?.heatmap?.mode ?? 'values', ids?.map((c) => c.id) ?? [], a.name ? uniqueName(p.figures.map((f) => f.name), a.name) : undefined);
-        const given = Object.fromEntries((['mode', 'method', 'half', 'numbers', 'stars', 'colors', 'min', 'max', 'label'] as const).flatMap((k) => (a[k] !== undefined ? [[k, a[k]]] : [])));
+        const given = Object.fromEntries((['mode', 'method', 'half', 'numbers', 'stars', 'colors', 'min', 'max', 'label', 'scale', 'cluster', 'linkage', 'distance', 'tree'] as const).flatMap((k) => (a[k] !== undefined ? [[k, a[k]]] : [])));
         const heatmap = heatmapSchema.parse({ ...base.heatmap, ...given, ...(ids ? { columns: ids.map((c) => c.id) } : {}), ...(a.row_names !== undefined ? { rowNames: a.row_names === null ? null : findColumn(sheet, a.row_names).id } : {}) });
         const fig = restyle(p, { ...(old ?? base), heatmap }, { ...a, name: old ? a.name : undefined });
         const next = { ...p, figures: old ? p.figures.map((f) => (f.id === fig.id ? fig : f)) : [...p.figures, fig] };
         const x = heatTable(next, heatmap);
         const r3 = (v: number | null) => (v === null ? null : Number(v.toPrecision(3)));
-        return { project: next, result: { ...figureResult(next, fig.id, a.name), ...(heatmap.mode === 'correlation' && x.columns.length <= 30 ? { correlations: x.rows.flatMap((row, i) => x.columns.flatMap((col, j) => (row !== col && x.cells[i][j] !== null && (heatmap.half || j < i) ? [{ a: row, b: col, r: r3(x.cells[i][j]), p: r3(x.p![i][j]) }] : []))), rows_used: x.n } : { rows: x.rows.length, columns: x.columns.length }) } };
+        return { project: next, result: { ...figureResult(next, fig.id, a.name), ...(heatmap.mode === 'correlation' && x.columns.length <= 30 ? { correlations: x.rows.flatMap((row, i) => x.columns.flatMap((col, j) => (row !== col && x.cells[i][j] !== null && (heatmap.half || j < i) ? [{ a: row, b: col, r: r3(x.cells[i][j]), p: r3(x.p![i][j]) }] : []))), rows_used: x.n } : { rows: x.rows.length, columns: x.columns.length }), ...(x.rowTree && x.rows.length <= 100 ? { row_order: x.rows } : {}), ...(x.columnTree && x.columns.length <= 100 ? { column_order: x.columns } : {}) } };
       }),
     ),
   );

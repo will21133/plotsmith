@@ -27,11 +27,11 @@ I made it because Origin runs on Windows only and costs money, Excel charts need
 
 Scatter, line, grouped bar, histogram and box plots, and means of groups with error bars. Several figures can go on one page as A, B, C. Fits: straight line, polynomial, exponential, power, logarithm, Gaussian, each with standard errors and R².
 
-For groups it runs the usual tests (Welch's t test, paired t test, Mann-Whitney, one-way ANOVA with Tukey, two-way ANOVA, repeated-measures ANOVA), draws the brackets with stars or p values, and writes the sentence for the caption. The results agree with SciPy to seven digits. Which test fits your study is still for you to decide.
+For groups it runs the usual tests (Welch's t test, paired t test, Mann-Whitney, one-way ANOVA with Tukey, two-way ANOVA, repeated-measures ANOVA, mixed ANOVA for groups measured several times), draws the brackets with stars or p values, and writes the sentence for the caption. The tests agree with SciPy, statsmodels, pingouin or the R package car to at least six digits. Which test fits your study is still for you to decide.
 
 <img src="docs/images/means.png" width="420" alt="Means of four groups with single values, error bars and brackets with stars">
 
-**It does not do** three factors or mixed designs, clustered heat maps, 3D or contour plots. It cannot open Origin files. [LabPlot](https://labplot.org) is free, does more kinds of 2D plots and reads some Origin files. For 3D and contour plots use Origin, Python or gnuplot.
+**It does not do** three or more factors, 3D or contour plots. It cannot open Origin files. [LabPlot](https://labplot.org) is free, does more kinds of 2D plots and reads some Origin files. For 3D and contour plots use Origin, Python or gnuplot.
 
 ## Can I trust the fits?
 
@@ -76,8 +76,8 @@ If you use Claude or another assistant that supports MCP, it can draw in Plotsmi
 
 | | |
 |---|---|
-| **Comparisons** | Means of groups with SD, SEM or 95 % CI and single values; one or two factors, side by side; Welch, paired, Mann-Whitney, one-way ANOVA with Tukey, two-way ANOVA (Type III, unequal groups allowed), repeated-measures ANOVA with Greenhouse–Geisser correction; Holm correction for several pairs. |
-| **Heat maps** | The numbers of a table as colours, or a correlation map (Pearson or Spearman, whole or lower half) with numbers and stars. |
+| **Comparisons** | Means of groups with SD, SEM or 95 % CI and single values; one or two factors, side by side; Welch, paired, Mann-Whitney, one-way ANOVA with Tukey, two-way ANOVA (Type III, unequal groups allowed), repeated-measures ANOVA and mixed ANOVA (one factor between subjects, one within; unequal groups allowed) with Greenhouse–Geisser correction, from wide tables or long ones with a column for the subject; Holm correction for several pairs. |
+| **Heat maps** | The numbers of a table as colours, or a correlation map (Pearson or Spearman, whole or lower half) with numbers and stars. Hierarchical clustering of rows and columns with trees (average, complete, single, Ward), and z scores by row or column. |
 | **Pages** | Several figures on one page with letters; each keeps its size and font size. |
 | **Chart types** | Scatter, line, line + symbol, bar (grouped), histogram, box plot, means of groups. Several series per figure. |
 | **Error bars** | Vertical and horizontal, from any column (SD, SEM, CI). Columns named *SD*, *SE*, *error* are picked up automatically. |

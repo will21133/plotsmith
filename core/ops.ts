@@ -81,7 +81,6 @@ export function figureSpec(p: Project, ref: string) {
     width_mm: figureSize(p, f)[0],
     height_mm: figureSize(p, f)[1],
     ...(f.heatmap ? { heatmap: heatmapInfo(p, f) } : {}),
-    ...(f.heatmap ? { heatmap: heatmapInfo(p, f) } : {}),
     ...(f.panels ? { page_of: members(p, f).map((x) => x.name), columns: f.panels.columns, labels: f.panels.labels } : {}),
     font_family: f.fontFamily,
     font_size: f.fontSize,
@@ -91,7 +90,7 @@ export function figureSpec(p: Project, ref: string) {
     frame: f.frame,
     ticks: f.ticks,
     mirror_ticks: f.mirrorTicks,
-    compare: f.compare && { test: f.compare.test, show: f.compare.show, pairs: f.compare.which },
+    compare: f.compare && { test: f.compare.test, show: f.compare.show, pairs: f.compare.which, ...(f.compare.subject ? { subject: p.sheets.flatMap((x) => x.columns).find((c) => c.id === f.compare!.subject)?.name } : {}) },
     x_axis: axis(f.x),
     y_axis: axis(f.y),
     series: f.series.map((s) => {
@@ -215,10 +214,12 @@ export function quickFigure(p: Project, sheet: Sheet, kind: SeriesKind, columnId
     const cat = cols.find((c) => isTextColumn(c) && new Set(c.values.filter((v) => v !== null)).size < c.values.filter((v) => v !== null).length);
     if (cat && rest.length) {
       x = cat.id;
-      rest = rest.slice(0, 1);
+      // Several columns chosen on purpose stand side by side over the same groups: before and after, for example
+      const several = columnIds.length > 0 && rest.length > 1;
+      if (!several) rest = rest.slice(0, 1);
       // A second such column with a few names: two factors, drawn side by side
       const levels = (c: (typeof cols)[number]) => new Set(c.values.filter((v) => v !== null && v !== '')).size;
-      split = cols.find((c) => c !== cat && isTextColumn(c) && levels(c) >= 2 && levels(c) <= 8 && levels(c) * levels(cat) * 2 <= rest[0].values.filter((v) => num(v) !== null).length)?.id ?? null;
+      if (!several) split = cols.find((c) => c !== cat && isTextColumn(c) && levels(c) >= 2 && levels(c) <= 8 && levels(c) * levels(cat) * 2 <= rest[0].values.filter((v) => num(v) !== null).length)?.id ?? null;
     }
   } else if (kind === 'histogram') {
     rest = cols.filter((c) => !isTextColumn(c) && !isErr(c.name));
@@ -295,7 +296,7 @@ export function removeSheet(p: Project, sheetRef: string): Project {
   return {
     ...p,
     sheets: p.sheets.filter((x) => x.id !== s.id),
-    figures: p.figures.filter((f) => f.heatmap?.sheetId !== s.id).map((f) => ({ ...f, series: f.series.filter((x) => x.sheetId !== s.id) })),
+    figures: p.figures.filter((f) => f.heatmap?.sheetId !== s.id).map((f) => ({ ...f, ...(f.compare?.subject && s.columns.some((c) => c.id === f.compare!.subject) ? { compare: { ...f.compare, subject: null } } : {}), series: f.series.filter((x) => x.sheetId !== s.id) })),
   };
 }
 
@@ -306,6 +307,7 @@ export function removeColumn(p: Project, sheetId: string, colId: string): Projec
     sheets: p.sheets.map((s) => (s.id === sheetId ? { ...s, columns: s.columns.filter((c) => c.id !== colId) } : s)),
     figures: p.figures.map((f) => ({
       ...f,
+      ...(f.compare?.subject === colId ? { compare: { ...f.compare, subject: null } } : {}),
       ...(f.heatmap?.sheetId === sheetId ? { heatmap: { ...f.heatmap, columns: f.heatmap.columns.filter((c) => c !== colId), rowNames: f.heatmap.rowNames === colId ? null : f.heatmap.rowNames } } : {}),
       series: f.series
         .filter((x) => !(x.sheetId === sheetId && x.y === colId))
@@ -364,7 +366,7 @@ export function heatmapInfo(p: Project, f: Figure) {
   const h = f.heatmap!;
   const sheet = p.sheets.find((x) => x.id === h.sheetId);
   const col = (id: string) => sheet?.columns.find((c) => c.id === id)?.name ?? id;
-  return { sheet: sheet?.name, columns: h.columns.map(col), row_names: h.rowNames && col(h.rowNames), mode: h.mode, ...(h.mode === 'correlation' ? { method: h.method, half: h.half, stars: h.stars } : {}), numbers: h.numbers, colors: h.colors, min: h.min, max: h.max, label: h.label };
+  return { sheet: sheet?.name, columns: h.columns.map(col), row_names: h.rowNames && col(h.rowNames), mode: h.mode, ...(h.mode === 'correlation' ? { method: h.method, half: h.half, stars: h.stars } : {}), numbers: h.numbers, colors: h.colors, min: h.min, max: h.max, label: h.label, ...(h.mode === 'values' && h.scale !== 'none' ? { scale: h.scale } : {}), ...(h.cluster !== 'none' ? { cluster: h.cluster, linkage: h.linkage, ...(h.mode === 'values' ? { distance: h.distance } : {}), tree: h.tree } : {}) };
 }
 
 /** A heat map of the chosen columns, or of all columns with numbers */

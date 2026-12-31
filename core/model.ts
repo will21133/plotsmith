@@ -2,8 +2,9 @@
 // file format share lives here.
 import { z } from 'zod';
 import { TESTS } from './compare.ts';
+import { DISTANCES, LINKAGES } from './cluster.ts';
 
-export const APP_VERSION = '0.3.0';
+export const APP_VERSION = '0.4.0';
 export const FILE_EXT = '.plotsmith';
 
 /** An error whose message is safe to show to the user. */
@@ -102,6 +103,8 @@ export const compareSchema = z.object({
   show: z.enum(['stars', 'p']).default('stars'),
   /** first: every group against the first one */
   which: z.enum(['significant', 'all', 'first']).default('significant'),
+  /** Column that names the subject, for paired and repeated measurements in long tables; without it every row is a subject */
+  subject: id.nullable().optional(),
 });
 
 /** A page that shows other figures of the project side by side */
@@ -134,6 +137,13 @@ export const heatmapSchema = z.object({
   max: z.number().finite().nullable().default(null),
   /** Title of the colour bar */
   label: text(300).default(''),
+  /** Values only: every row or column as standard deviations from its own mean */
+  scale: z.enum(['none', 'rows', 'columns']).default('none'),
+  /** Put rows or columns that are alike next to each other, with a tree at the side */
+  cluster: z.enum(['none', 'rows', 'columns', 'both']).default('none'),
+  linkage: z.enum(LINKAGES).default('average'),
+  distance: z.enum(DISTANCES).default('euclidean'),
+  tree: z.boolean().default(true),
 });
 
 export const figureSchema = z.object({
@@ -227,6 +237,7 @@ export function checkReferences(p: Project) {
       if (!sheet) throw new UserError(`Heat map "${f.name}" uses a sheet that does not exist.`, `热图“${f.name}”引用的数据表不存在。`);
       for (const col of [...f.heatmap.columns, f.heatmap.rowNames]) if (col && !sheet.columns.some((c) => c.id === col)) throw new UserError(`Heat map "${f.name}" uses a column that does not exist in sheet "${sheet.name}".`, `热图“${f.name}”引用的列在数据表“${sheet.name}”中不存在。`);
     }
+    if (f.compare?.subject && !p.sheets.some((x) => x.columns.some((c) => c.id === f.compare!.subject))) throw new UserError(`The test in "${f.name}" uses a column that does not exist.`, `“${f.name}”的检验引用的列不存在。`);
     for (const s of f.series) {
       unique(s.id);
       const sheet = p.sheets.find((x) => x.id === s.sheetId);

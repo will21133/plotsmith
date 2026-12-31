@@ -26,7 +26,8 @@ import { makeSeries } from '../../core/ops.ts';
 import { heatTable } from '../../core/heatmap.ts';
 import { MODEL_INFO, fmtNum, type FitResult } from '../../core/fit.ts';
 import { isGrouped, paletteColors } from '../../core/render.ts';
-import { comparisonSentence, factorName, pText, TEST_NAMES, testsFor } from '../../core/compare.ts';
+import { comparisonSentence, factorName, PER_SUBJECT, pText, TEST_NAMES, testsFor, withDefaults } from '../../core/compare.ts';
+import { DISTANCES, LINKAGES } from '../../core/cluster.ts';
 import type { Scene } from '../../core/scene.ts';
 import { columnHeader } from '../../core/table.ts';
 import { t, useLang, type Key } from './i18n.ts';
@@ -170,7 +171,7 @@ export function Inspector({ project, figure, scene, update }: { project: Project
 
         </>
       )}
-      {figure.series.some((s) => isGrouped(s.kind)) && <CompareSection figure={figure} scene={scene} onChange={(c) => update((f) => ({ ...f, compare: c }))} />}
+      {figure.series.some((s) => isGrouped(s.kind)) && <CompareSection project={project} figure={figure} scene={scene} onChange={(c) => update((f) => ({ ...f, compare: c }))} />}
 
       {scene && scene.fits.length > 0 && (
         <Section title={t('fitResults')} id="sec-fits">
@@ -268,6 +269,26 @@ function HeatPanel({ project, h, onChange }: { project: Project; h: HeatmapSpec;
           <Select value={h.rowNames ?? ''} options={[{ value: '', label: t('rowNumber') }, ...(sheet?.columns ?? []).map((c) => ({ value: c.id, label: columnHeader(c) }))]} onChange={(v) => set('rowNames', v || null)} />
         </Row>
       )}
+      {!corr && (
+        <Row label={t('standardise')}>
+          <Select value={h.scale} options={(['none', 'rows', 'columns'] as const).map((k) => ({ value: k, label: t(`scale.${k}`) }))} onChange={(v) => set('scale', v)} />
+        </Row>
+      )}
+      <Row label={t('cluster')}>
+        <Select value={corr && h.cluster !== 'none' ? 'both' : h.cluster} options={(corr ? (['none', 'both'] as const) : (['none', 'rows', 'columns', 'both'] as const)).map((k) => ({ value: k, label: corr && k === 'both' ? t('cluster.on') : t(`cluster.${k}`) }))} onChange={(v) => set('cluster', v)} />
+      </Row>
+      {h.cluster !== 'none' && (
+        <>
+          <Row label={t('linkage')}>
+            <Select value={h.linkage} options={LINKAGES.map((k) => ({ value: k, label: t(`linkage.${k}`) }))} onChange={(v) => set('linkage', v)} />
+          </Row>
+          {!corr && (
+            <Row label={t('distance')}>
+              <Select value={h.distance} options={DISTANCES.map((k) => ({ value: k, label: t(`distance.${k}`) }))} onChange={(v) => set('distance', v)} />
+            </Row>
+          )}
+        </>
+      )}
       <Row label={t('palette')}>
         <Select value={h.colors} options={HEAT_COLORS.map((k) => ({ value: k, label: t(`heat.${k}` as Key) }))} onChange={(v) => set('colors', v)} />
       </Row>
@@ -284,6 +305,7 @@ function HeatPanel({ project, h, onChange }: { project: Project; h: HeatmapSpec;
       <div className="checks indent column">
         <Check label={t('numbersIn')} checked={h.numbers} onChange={(v) => set('numbers', v)} />
         {corr && <Check label={t('starsIn')} checked={h.stars} onChange={(v) => set('stars', v)} />}
+        {h.cluster !== 'none' && !(corr && h.half) && <Check label={t('showTree')} checked={h.tree} onChange={(v) => set('tree', v)} />}
         {corr && <Check label={t('halfOnly')} checked={h.half} onChange={(v) => set('half', v)} />}
       </div>
       <Row label={t('heatColumns')}>
@@ -298,7 +320,7 @@ function HeatPanel({ project, h, onChange }: { project: Project; h: HeatmapSpec;
   );
 }
 
-function CompareSection({ figure, scene, onChange }: { figure: Figure; scene: Scene | null; onChange: (c: CompareSpec | null) => void }) {
+function CompareSection({ project, figure, scene, onChange }: { project: Project; figure: Figure; scene: Scene | null; onChange: (c: CompareSpec | null) => void }) {
   const lang = useLang();
   const c = figure.compare;
   const r = scene?.comparison;
@@ -306,6 +328,11 @@ function CompareSection({ figure, scene, onChange }: { figure: Figure; scene: Sc
   const names = scene?.groups.map((g) => g.name) ?? [];
   const two = !!scene?.factors;
   const tests = testsFor(two);
+  // Columns that can name the subject: those the figure does not draw
+  const sheet = project.sheets.find((x) => x.id === first.sheetId);
+  const drawn = new Set(figure.series.flatMap((s) => [s.x, s.y, s.split]));
+  const subjects = (sheet?.columns ?? []).filter((q) => q.id === c?.subject || !drawn.has(q.id));
+  const factors = withDefaults(r, scene?.factors, lang);
   const caption = c && r && r.pairs.length ? comparisonSentence(r, scene!.groups, { lang, bars: first.kind === 'box' ? 'box' : first.error, points: first.points, show: c.show, which: c.which, factors: scene!.factors }) : '';
   return (
     <Section title={t('compareGroups')} id="sec-compare">
@@ -315,6 +342,11 @@ function CompareSection({ figure, scene, onChange }: { figure: Figure; scene: Sc
       {!c && <p className="muted small">{t('testHint')}</p>}
       {c && (
         <>
+          {PER_SUBJECT.includes(c.test) && (
+            <Row label={t('subject')}>
+              <Select value={c.subject ?? ''} options={[{ value: '', label: t('subjectRow') }, ...subjects.map((q) => ({ value: q.id, label: columnHeader(q) }))]} onChange={(v) => onChange({ ...c, subject: v || null })} />
+            </Row>
+          )}
           <Row label={t('brackets')}>
             <Select value={c.which} options={(['significant', 'all', 'first'] as const).map((k) => ({ value: k, label: t(`which.${k}`) }))} onChange={(v) => onChange({ ...c, which: v })} />
           </Row>
@@ -341,8 +373,8 @@ function CompareSection({ figure, scene, onChange }: { figure: Figure; scene: Sc
                   <tbody>
                     {r.table.map((q) => (
                       <tr key={q.key}>
-                        <td>{factorName(q.key, scene!.factors, lang)}</td>
-                        <td>{q.df}</td>
+                        <td>{factorName(q.key, factors, lang)}</td>
+                        <td>{r.mixed && q.df2 !== undefined ? `${fmtNum(q.df1!, 3)}, ${fmtNum(q.df2, 3)}` : q.df}</td>
                         <td>{q.F === null ? '' : fmtNum(q.F, 4)}</td>
                         <td>{q.p === null ? '' : q.p < 0.0001 ? '< 0.0001' : q.p.toPrecision(2)}</td>
                       </tr>
@@ -350,6 +382,7 @@ function CompareSection({ figure, scene, onChange }: { figure: Figure; scene: Sc
                   </tbody>
                 </table>
               )}
+              {r.mixed && <p className="muted small">{t('mixedNote').replace('{n}', String(r.mixed.n)).replace('{e}', r.mixed.eps.toFixed(3))}</p>}
               {r.anova && <div className="fit-formula">{`F(${fmtNum(r.anova.df1, 3)}, ${fmtNum(r.anova.df2, 4)}) = ${r.anova.F.toPrecision(4)}, ${pText(r.anova.p)}`}</div>}
               <table className="fit-table">
                 <thead>

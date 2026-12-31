@@ -5,7 +5,7 @@ import { layoutText, textWidth, type FontFamily } from './text.ts';
 import { boxStats, histogram, maxOf, minOf, quantile, type BoxStats } from './stats.ts';
 import { renderPanels } from './panels.ts';
 import { renderHeatmap } from './heatmap.ts';
-import { compareGroups, mean, pText, spread, stars, type Comparison } from './compare.ts';
+import { compareGroups, mean, PER_SUBJECT, pText, spread, stars, type Comparison } from './compare.ts';
 import { evalModel, fitModel, MODEL_INFO as MODEL_NAMES, type FitResult } from './fit.ts';
 import { MM, type PathCmd, type Prim, type Region, type Scene } from './scene.ts';
 import { columnHeader } from './table.ts';
@@ -342,8 +342,19 @@ export function renderFigure(p: Project, f: Figure, opts: RenderOptions = {}): S
   }
   // ---- Test between groups ----
   const grouped = series.filter((r) => isGrouped(r.s.kind) && r.pts.length);
+  // Who a value belongs to: the row, or the name in the column of the subjects
+  const subject = f.compare?.subject && PER_SUBJECT.includes(f.compare.test) ? f.compare.subject : null;
+  const people = new Map<string, number>();
+  const whose = (r: Resolved) => {
+    const c = subject ? r.sheet?.columns.find((x) => x.id === subject) : undefined;
+    if (!c) return r.pts.map((q) => ({ y: q.y, row: q.row }));
+    return r.pts.flatMap((q) => { const v = c.values[q.row]; if (v === null || v === undefined || v === '') return []; const k = String(v); if (!people.has(k)) people.set(k, people.size); return [{ y: q.y, row: people.get(k)! }]; });
+  };
+  const own = f.compare ? grouped.map(whose) : [];
+  const nameless = f.compare ? grouped.reduce((s, r, i) => s + r.pts.length - own[i].length, 0) : 0;
+  if (nameless) warn(`${nameless} value${nameless > 1 ? 's' : ''} without a subject left out of the test.`, `有 ${nameless} 个数值没有标明对象，没有纳入检验。`);
   const comparison: Comparison | null = f.compare
-    ? compareGroups(grouped.map((r) => ({ name: groupName(r), values: r.pts.map((q) => q.y), rows: r.pts.map((q) => q.row), sheet: r.s.sheetId, ...(r.part !== null ? { cell: { a: r.label, b: r.part } } : {}) })), f.compare.test, f.compare.which === 'first')
+    ? compareGroups(grouped.map((r, i) => ({ name: groupName(r), values: own[i].map((q) => q.y), rows: own[i].map((q) => q.row), sheet: r.s.sheetId, ...(r.part !== null ? { cell: { a: r.label, b: r.part } } : {}) })), f.compare.test, f.compare.which === 'first')
     : null;
   for (const w of comparison?.problems ?? []) warn(w.en, w.zh);
   const bracketH = fs * 1.45;

@@ -1,14 +1,18 @@
-// Analysis of variance with two factors (Type III sums of squares, so unequal group sizes are allowed) and with repeated
-// measurements of the same subjects (Greenhouse–Geisser correction). Checked against statsmodels and pingouin.
+// Analysis of variance with two factors (Type III sums of squares, so unequal group sizes are allowed), with repeated
+// measurements of the same subjects (Greenhouse–Geisser correction), and with both: groups of subjects, each measured
+// repeatedly (mixed design). Checked against statsmodels, pingouin and the R package car.
 import { pfUpper } from './dist.ts';
 
 export interface AnovaRow {
   /** Which factor: a, b, their interaction, the repeated condition */
-  key: 'a' | 'b' | 'ab' | 'within' | 'subjects' | 'residual';
+  key: 'a' | 'b' | 'ab' | 'within' | 'subjects' | 'residual' | 'errorBetween' | 'errorWithin';
   ss: number;
   df: number;
   F: number | null;
   p: number | null;
+  /** Degrees of freedom of the error this row is tested with, when it is not the last row; both corrected where p is */
+  df1?: number;
+  df2?: number;
 }
 
 /** Residual sum of squares of y on the columns (Gaussian elimination on the normal equations) */
@@ -89,4 +93,40 @@ export function repeatedAnova(rows: number[][]): { rows: AnovaRow[]; eps: number
   for (let i = 0; i < k; i++) for (let j = 0; j < k; j++) { const v = S[i][j] - rm[i] - rm[j] + g; if (i === j) tr += v; sq += v * v; }
   const eps = Math.min(1, Math.max(1 / df1, (tr * tr) / (df1 * sq)));
   return { rows: [{ key: 'within', ss: ssC, df: df1, F, p: pfUpper(F, df1, df2) }, { key: 'subjects', ss: ssS, df: n - 1, F: null, p: null }, { key: 'residual', ss: ssE, df: df2, F: null, p: null }], eps, df1, df2, F, p: pfUpper(F, df1, df2), pCorrected: pfUpper(F, df1 * eps, df2 * eps) };
+}
+
+/**
+ * Mixed design: groups[g][s][c] is subject s of group g under condition c (complete subjects). One factor between subjects,
+ * one within. Type III, so the groups may differ in size: every group counts the same in the means of the conditions.
+ */
+export function mixedAnova(groups: number[][][]): { between: AnovaRow; within: AnovaRow; interaction: AnovaRow; subjects: AnovaRow; residual: AnovaRow; eps: number; n: number } | null {
+  const G = groups.length;
+  const k = groups[0]?.[0]?.length ?? 0;
+  const n = groups.reduce((s, g) => s + g.length, 0);
+  if (G < 2 || k < 2 || groups.some((g) => !g.length) || n - G < 1) return null;
+  const mean = (v: number[]) => v.reduce((s, x) => s + x, 0) / v.length;
+  // Between subjects: an ordinary analysis of the subjects' means
+  const subj = groups.map((g) => g.map(mean));
+  const gm = subj.map(mean);
+  const all = mean(subj.flat());
+  const ssG = k * subj.reduce((s, g, i) => s + g.length * (gm[i] - all) ** 2, 0);
+  const ssS = k * subj.reduce((s, g, i) => s + g.reduce((u, x) => u + (x - gm[i]) ** 2, 0), 0);
+  // Within subjects: k − 1 orthonormal contrasts (Helmert), each with the groups as only factor
+  const C = Array.from({ length: k - 1 }, (_, c) => Array.from({ length: k }, (_, j) => (j <= c ? 1 : j === c + 1 ? -(c + 1) : 0) / Math.sqrt((c + 1) * (c + 2))));
+  const z = groups.map((g) => g.map((r) => C.map((w) => w.reduce((s, x, j) => s + x * r[j], 0))));
+  const cell = z.map((g) => C.map((_, c) => mean(g.map((r) => r[c]))));
+  const share = groups.reduce((s, g) => s + 1 / g.length, 0);
+  let ssW = 0;
+  let ssI = 0;
+  C.forEach((_, c) => {
+    ssW += cell.reduce((s, m) => s + m[c], 0) ** 2 / share;
+    const m = mean(z.flatMap((g) => g.map((r) => r[c])));
+    ssI += groups.reduce((s, g, i) => s + g.length * (cell[i][c] - m) ** 2, 0);
+  });
+  const E = C.map((_, a) => C.map((_, b) => z.reduce((s, g, i) => s + g.reduce((u, r) => u + (r[a] - cell[i][a]) * (r[b] - cell[i][b]), 0), 0)));
+  const ssE = E.reduce((s, r, i) => s + r[i], 0);
+  const eps = ssE > 0 ? Math.min(1, Math.max(1 / (k - 1), ssE ** 2 / ((k - 1) * E.flat().reduce((s, x) => s + x * x, 0)))) : 1;
+  const [dG, dS, dW, dI, dE] = [G - 1, n - G, k - 1, (G - 1) * (k - 1), (n - G) * (k - 1)];
+  const row = (key: AnovaRow['key'], ss: number, df: number, err: number, dfE: number, e: number): AnovaRow => { const F = ss / df / (err / dfE); return { key, ss, df, F, p: pfUpper(F, df * e, dfE * e), df1: df * e, df2: dfE * e }; };
+  return { between: row('a', ssG, dG, ssS, dS, 1), within: row('b', ssW, dW, ssE, dE, eps), interaction: row('ab', ssI, dI, ssE, dE, eps), subjects: { key: 'subjects', ss: ssS, df: dS, F: null, p: null }, residual: { key: 'residual', ss: ssE, df: dE, F: null, p: null }, eps, n };
 }
